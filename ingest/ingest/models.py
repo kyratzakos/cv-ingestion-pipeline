@@ -1,0 +1,34 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Any, List, Optional
+
+
+@dataclass
+class Job:
+    source_id: str
+    title: str
+    company: str
+    location_raw: Any
+    posted_at: Optional[date]
+    url: Optional[str]
+
+
+@dataclass
+class Reject:
+    source_id: Optional[str]
+    reason: str
+    raw: Any
+
+
+@dataclass
+class IngestResult:
+    jobs: List[Job] = field(default_factory=list)
+    rejects: List[Reject] = field(default_factory=list)
+
+
+class Rejected(Exception):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason

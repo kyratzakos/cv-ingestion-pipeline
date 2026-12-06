@@ -1,0 +1,31 @@
+import express, { type ErrorRequestHandler, type Express } from "express";
+import type { Db } from "./db.js";
+import { matchesRouter } from "./matches.js";
+import { preferencesRouter } from "./preferences.js";
+
+export interface AppDeps {
+  pool: Db;
+}
+
+export function createApp({ pool }: AppDeps): Express {
+  const app = express();
+  app.use(express.json());
+
+  app.get("/health", (_req, res) => {
+    res.json({ ok: true });
+  });
+  app.use(preferencesRouter(pool));
+  app.use(matchesRouter(pool));
+
+  const onError: ErrorRequestHandler = (err, _req, res, _next) => {
+    if (err?.type === "entity.parse.failed") {
+      res.status(400).json({ error: "invalid JSON body" });
+      return;
+    }
+    console.error(err);
+    res.status(500).json({ error: "internal error" });
+  };
+  app.use(onError);
+
+  return app;
+}

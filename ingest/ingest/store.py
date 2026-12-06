@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+from typing import List
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from ingest.models import Job
+
+INSERT_JOB = """
+INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url)
+VALUES (%s, %s, %s, %s, %s, %s)
+ON CONFLICT (source_id) DO NOTHING
+"""
+
+
+def store_jobs(conn: psycopg.Connection, jobs: List[Job]) -> None:
+    with conn.cursor() as cur:
+        cur.executemany(
+            INSERT_JOB,
+            [
+                (
+                    job.source_id,
+                    job.title,
+                    job.company,
+                    Jsonb(job.location_raw) if job.location_raw is not None else None,
+                    job.posted_at,
+                    job.url,
+                )
+                for job in jobs
+            ],
+        )
