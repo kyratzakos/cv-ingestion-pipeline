@@ -8,8 +8,8 @@ from psycopg.types.json import Jsonb
 from ingest.models import Job
 
 INSERT_JOB = """
-INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url)
-VALUES (%s, %s, %s, %s, %s, %s)
+INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url, posted_at_estimated)
+VALUES (%s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (source_id) DO NOTHING
 """
 
@@ -26,6 +26,7 @@ def store_jobs(conn: psycopg.Connection, jobs: List[Job]) -> None:
                     Jsonb(job.location_raw) if job.location_raw is not None else None,
                     job.posted_at,
                     job.url,
+                    job.posted_at_estimated,
                 )
                 for job in jobs
             ],

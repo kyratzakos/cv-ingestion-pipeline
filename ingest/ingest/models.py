@@ -13,6 +13,7 @@ class Job:
     location_raw: Any
     posted_at: Optional[date]
     url: Optional[str]
+    posted_at_estimated: bool = False
 
 
 @dataclass

@@ -23,3 +23,15 @@ CREATE TABLE preferences (
     companies  TEXT[] NOT NULL DEFAULT '{}',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+ALTER TABLE jobs ADD COLUMN posted_at_estimated BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE rejected_jobs (
+    id         BIGSERIAL PRIMARY KEY,
+    source_id  TEXT,
+    reason     TEXT NOT NULL,
+    raw        JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX rejected_jobs_raw_reason_idx ON rejected_jobs (md5(raw::text), reason);

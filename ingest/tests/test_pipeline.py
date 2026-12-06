@@ -49,3 +49,16 @@ def test_records_without_string_title_or_company_are_rejected():
         ("no-company", "missing company"),
         ("no-title", "missing title"),
     ]
+
+
+def test_blank_title_or_company_is_rejected():
+    result = process([
+        record(id="blank-title", title="   "),
+        record(id="blank-company", company=""),
+    ])
+
+    assert result.jobs == []
+    assert sorted((r.source_id, r.reason) for r in result.rejects) == [
+        ("blank-company", "missing company"),
+        ("blank-title", "missing title"),
+    ]
