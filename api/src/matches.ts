@@ -42,7 +42,7 @@ const MATCH_CONDITIONS = [
   `(p.location IS NULL OR j.is_remote OR lower(j.city) = lower(p.location))`,
 ];
 
-const MATCH_FROM = `
+export const MATCH_FROM = `
   FROM jobs j
   JOIN preferences p ON p.user_id = $1
   WHERE ${MATCH_CONDITIONS.join("\n    AND ")}`;

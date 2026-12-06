@@ -53,3 +53,18 @@ services:
         condition: service_healthy
       ingest:
         condition: service_completed_successfully
+
+  apply-worker:
+    build: ./api
+    command: ["node", "dist/apply-worker.js"]
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/jobs
+      REDIS_URL: redis://redis:6379
+      APPLY_CONCURRENCY: ${APPLY_CONCURRENCY:-5}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ingest:
+        condition: service_completed_successfully

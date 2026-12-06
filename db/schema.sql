@@ -55,3 +55,26 @@ ALTER TABLE jobs
 CREATE INDEX jobs_city_ci_idx ON jobs (lower(city));
 
 ALTER TABLE preferences ADD COLUMN location TEXT;
+
+CREATE TABLE apply_runs (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    matched    INT NOT NULL,
+    enqueued   INT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE applications (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    job_id     BIGINT NOT NULL REFERENCES jobs (id) ON DELETE CASCADE,
+    run_id     BIGINT NOT NULL REFERENCES apply_runs (id) ON DELETE CASCADE,
+    status     TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'succeeded', 'failed')),
+    attempts   INT NOT NULL DEFAULT 0,
+    generation INT NOT NULL DEFAULT 1,
+    last_error TEXT,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (user_id, job_id)
+);
+
+CREATE INDEX applications_run_id_idx ON applications (run_id);

@@ -7,7 +7,7 @@ export function testPool(): pg.Pool {
 }
 
 export async function resetDb(pool: pg.Pool): Promise<void> {
-  await pool.query("TRUNCATE jobs, users, preferences RESTART IDENTITY CASCADE");
+  await pool.query("TRUNCATE jobs, users, preferences, apply_runs, applications RESTART IDENTITY CASCADE");
 }
 
 export interface JobSeed {
@@ -49,4 +49,8 @@ export async function setJobLocation(
     location.city,
     location.isRemote ?? false,
   ]);
+}
+
+export function testRedisUrl(): string {
+  return inject("redisUrl");
 }

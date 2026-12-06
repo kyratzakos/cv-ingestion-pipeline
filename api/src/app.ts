@@ -1,13 +1,16 @@
 import express, { type ErrorRequestHandler, type Express } from "express";
+import type { ApplyQueue } from "./apply-queue.js";
+import { applyRunsRouter } from "./apply-runs.js";
 import type { Db } from "./db.js";
 import { matchesRouter } from "./matches.js";
 import { preferencesRouter } from "./preferences.js";
 
 export interface AppDeps {
   pool: Db;
+  applyQueue?: ApplyQueue;
 }
 
-export function createApp({ pool }: AppDeps): Express {
+export function createApp({ pool, applyQueue }: AppDeps): Express {
   const app = express();
   app.use(express.json());
 
@@ -16,6 +19,7 @@ export function createApp({ pool }: AppDeps): Express {
   });
   app.use(preferencesRouter(pool));
   app.use(matchesRouter(pool));
+  if (applyQueue) app.use(applyRunsRouter(pool, applyQueue));
 
   const onError: ErrorRequestHandler = (err, _req, res, _next) => {
     if (err?.type === "entity.parse.failed") {
