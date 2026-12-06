@@ -21,6 +21,7 @@ class Job:
     is_remote: bool = False
     lat: Optional[float] = None
     lon: Optional[float] = None
+    merged_source_ids: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -34,6 +35,7 @@ class Reject:
 class IngestResult:
     jobs: List[Job] = field(default_factory=list)
     rejects: List[Reject] = field(default_factory=list)
+    merged: int = 0
 
 
 class Rejected(Exception):

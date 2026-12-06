@@ -27,7 +27,7 @@ def main() -> int:
         store_jobs(conn, result.jobs)
         store_rejects(conn, result.rejects)
 
-    print(f"ingest done: read={len(records)} rejected={len(result.rejects)} stored={len(result.jobs)}")
+    print(f"ingest done: read={len(records)} rejected={len(result.rejects)} stored={len(result.jobs)} merged={result.merged}")
     return 0
 
 

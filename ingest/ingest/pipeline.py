@@ -5,6 +5,7 @@ from datetime import date
 from typing import Any, Iterable, Optional
 
 from ingest.dates import parse_posted_at
+from ingest.dedup import deduplicate
 from ingest.locations import normalize_location
 from ingest.models import IngestResult, Job, Reject, Rejected
 from ingest.titles import normalize_title
@@ -41,4 +42,5 @@ def process(records: Iterable[Any], reference_date: Optional[date] = None) -> In
             result.jobs.append(to_job(raw, reference_date))
         except Rejected as rejected:
             result.rejects.append(Reject(source_id, rejected.reason, raw))
+    result.jobs, result.merged = deduplicate(result.jobs)
     return result

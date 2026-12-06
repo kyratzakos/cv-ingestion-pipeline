@@ -24,6 +24,8 @@ export interface MatchItem {
   location: unknown;
   posted_at: string | null;
   url: string | null;
+  city: string | null;
+  is_remote: boolean;
 }
 
 export interface MatchPage {
@@ -65,7 +67,8 @@ export async function findMatches(db: Db, userId: string, page: number, limit: n
     db.query<{ total: string }>(`SELECT count(*) AS total ${MATCH_FROM}`, [userId]),
     db.query<MatchItem>(
       `SELECT j.id::int AS id, j.source_id, j.title, j.company, j.location_raw AS location,
-              to_char(j.posted_at, 'YYYY-MM-DD') AS posted_at, j.url
+              to_char(j.posted_at, 'YYYY-MM-DD') AS posted_at, j.url,
+              j.city, j.is_remote
        ${MATCH_FROM}
        ORDER BY j.posted_at DESC NULLS LAST, j.id DESC
        LIMIT $2 OFFSET $3`,
