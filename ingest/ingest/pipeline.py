@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import date
 from typing import Any, Iterable, Optional
 
 from ingest.dates import parse_posted_at
+from ingest.locations import normalize_location
 from ingest.models import IngestResult, Job, Reject, Rejected
 from ingest.titles import normalize_title
 from ingest.validate import require_text
@@ -23,6 +25,7 @@ def to_job(raw: dict, reference_date: date) -> Job:
         posted_at_estimated=posted_at_estimated,
         normalized_title=normalized_title,
         seniority=seniority,
+        **asdict(normalize_location(raw.get("location"), raw.get("title"), raw.get("id"))),
     )
 
 

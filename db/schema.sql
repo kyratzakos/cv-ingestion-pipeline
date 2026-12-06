@@ -44,3 +44,14 @@ CREATE INDEX jobs_normalized_title_idx ON jobs (normalized_title);
 ALTER TABLE preferences ADD COLUMN normalized_titles TEXT[] NOT NULL DEFAULT '{}';
 ALTER TABLE preferences ADD COLUMN seniority TEXT
     CHECK (seniority IN ('junior', 'mid', 'senior', 'lead', 'principal'));
+
+ALTER TABLE jobs
+    ADD COLUMN city      TEXT,
+    ADD COLUMN country   TEXT,
+    ADD COLUMN is_remote BOOLEAN NOT NULL DEFAULT false,
+    ADD COLUMN lat       DOUBLE PRECISION,
+    ADD COLUMN lon       DOUBLE PRECISION;
+
+CREATE INDEX jobs_city_ci_idx ON jobs (lower(city));
+
+ALTER TABLE preferences ADD COLUMN location TEXT;

@@ -39,6 +39,7 @@ const MATCH_CONDITIONS = [
   `(cardinality(p.companies) = 0
     OR lower(btrim(j.company)) IN (SELECT lower(btrim(c)) FROM unnest(p.companies) c))`,
   `(p.seniority IS NULL OR j.seniority = p.seniority)`,
+  `(p.location IS NULL OR j.is_remote OR lower(j.city) = lower(p.location))`,
 ];
 
 const MATCH_FROM = `

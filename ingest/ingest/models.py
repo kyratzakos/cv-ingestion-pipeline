@@ -16,6 +16,11 @@ class Job:
     posted_at_estimated: bool = False
     normalized_title: str = ""
     seniority: Optional[str] = None
+    city: Optional[str] = None
+    country: Optional[str] = None
+    is_remote: bool = False
+    lat: Optional[float] = None
+    lon: Optional[float] = None
 
 
 @dataclass

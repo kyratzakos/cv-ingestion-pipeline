@@ -25,9 +25,9 @@ def test_shared_normalization_cases(case):
 
 def test_ingested_jobs_carry_normalized_title_and_seniority():
     result = process([
-        {"id": "a", "title": "Sr. Backend Eng (m/f/d)", "company": "Initech", "posted_at": "2026-10-01"},
-        {"id": "b", "title": "Senior Backend Engineer – Remote", "company": "Initech", "posted_at": "2026-10-01"},
-        {"id": "c", "title": "Backend Engineer", "company": "Initech", "posted_at": "2026-10-01"},
+        {"id": "a", "title": "Sr. Backend Eng (m/f/d)", "company": "Initech", "posted_at": "2026-10-01", "location": "Berlin"},
+        {"id": "b", "title": "Senior Backend Engineer – Remote", "company": "Initech", "posted_at": "2026-10-01", "location": "Berlin"},
+        {"id": "c", "title": "Backend Engineer", "company": "Initech", "posted_at": "2026-10-01", "location": "Berlin"},
     ])
 
     assert [(j.title, j.normalized_title, j.seniority) for j in result.jobs] == [

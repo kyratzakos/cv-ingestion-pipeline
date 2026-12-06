@@ -9,8 +9,8 @@ from ingest.models import Job
 
 INSERT_JOB = """
 INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url, posted_at_estimated,
-                  normalized_title, seniority)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                  normalized_title, seniority, city, country, is_remote, lat, lon)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (source_id) DO NOTHING
 """
 
@@ -30,6 +30,11 @@ def store_jobs(conn: psycopg.Connection, jobs: List[Job]) -> None:
                     job.posted_at_estimated,
                     job.normalized_title,
                     job.seniority,
+                    job.city,
+                    job.country,
+                    job.is_remote,
+                    job.lat,
+                    job.lon,
                 )
                 for job in jobs
             ],
