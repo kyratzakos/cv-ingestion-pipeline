@@ -33,6 +33,7 @@ services:
       INGEST_REFERENCE_DATE: ${INGEST_REFERENCE_DATE:-}
     volumes:
       - ./jobs.json:/data/jobs.json:ro
+      - ./fixtures:/app/fixtures:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -35,10 +35,10 @@ export interface MatchPage {
 
 // Each condition sees the job as `j` and the user's preferences row as `p`.
 const MATCH_CONDITIONS = [
-  `(cardinality(p.titles) = 0
-    OR EXISTS (SELECT 1 FROM unnest(p.titles) t WHERE strpos(lower(j.title), lower(t)) > 0))`,
+  `(cardinality(p.normalized_titles) = 0 OR j.normalized_title = ANY(p.normalized_titles))`,
   `(cardinality(p.companies) = 0
     OR lower(btrim(j.company)) IN (SELECT lower(btrim(c)) FROM unnest(p.companies) c))`,
+  `(p.seniority IS NULL OR j.seniority = p.seniority)`,
 ];
 
 const MATCH_FROM = `

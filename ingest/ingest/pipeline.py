@@ -5,19 +5,24 @@ from typing import Any, Iterable, Optional
 
 from ingest.dates import parse_posted_at
 from ingest.models import IngestResult, Job, Reject, Rejected
+from ingest.titles import normalize_title
 from ingest.validate import require_text
 
 
 def to_job(raw: dict, reference_date: date) -> Job:
     posted_at, posted_at_estimated = parse_posted_at(raw.get("posted_at"), reference_date)
+    title = require_text(raw, "title")
+    normalized_title, seniority = normalize_title(title)
     return Job(
         source_id=raw.get("id"),
-        title=require_text(raw, "title"),
+        title=title,
         company=require_text(raw, "company"),
         location_raw=raw.get("location"),
         posted_at=posted_at,
         url=raw.get("url"),
         posted_at_estimated=posted_at_estimated,
+        normalized_title=normalized_title,
+        seniority=seniority,
     )
 
 

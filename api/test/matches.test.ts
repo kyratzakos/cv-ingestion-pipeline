@@ -46,7 +46,7 @@ describe("preferences -> matches", () => {
   it("ANDs title and company filters, ORs within a list", async () => {
     await request(app)
       .post("/users/carol/preferences")
-      .send({ titles: ["backend", "data scientist"], companies: ["Initech", "Initech Labs"] })
+      .send({ titles: ["backend engineer", "data scientist"], companies: ["Initech", "Initech Labs"] })
       .expect(200);
 
     const res = await request(app).get("/users/carol/matches").expect(200);
@@ -55,7 +55,7 @@ describe("preferences -> matches", () => {
   });
 
   it("replaces preferences on a second POST", async () => {
-    await request(app).post("/users/dan/preferences").send({ titles: ["backend"] }).expect(200);
+    await request(app).post("/users/dan/preferences").send({ titles: ["backend engineer"] }).expect(200);
     await request(app).post("/users/dan/preferences").send({ titles: ["product manager"] }).expect(200);
 
     const res = await request(app).get("/users/dan/matches").expect(200);
@@ -64,7 +64,7 @@ describe("preferences -> matches", () => {
   });
 
   it("paginates", async () => {
-    await request(app).post("/users/erin/preferences").send({ titles: ["backend"] }).expect(200);
+    await request(app).post("/users/erin/preferences").send({ titles: ["backend engineer"] }).expect(200);
 
     const res = await request(app).get("/users/erin/matches?page=2&limit=2").expect(200);
 
@@ -73,11 +73,51 @@ describe("preferences -> matches", () => {
   });
 
   it("caps limit at 100", async () => {
-    await request(app).post("/users/erin/preferences").send({ titles: ["backend"] }).expect(200);
+    await request(app).post("/users/erin/preferences").send({ titles: ["backend engineer"] }).expect(200);
 
     const res = await request(app).get("/users/erin/matches?limit=1000").expect(200);
 
     expect(res.body.limit).toBe(100);
+  });
+});
+
+describe("title normalization and seniority", () => {
+  it("normalizes the desired title and compares it exactly with the job's normalized title", async () => {
+    await request(app).post("/users/fay/preferences").send({ titles: ["Senior Backend Engineer"] }).expect(200);
+
+    const res = await request(app).get("/users/fay/matches").expect(200);
+
+    expect(res.body.items.map(sourceIdOf)).toEqual(["j2", "j5", "j1"]);
+  });
+
+  it("does not match a partial title", async () => {
+    await request(app).post("/users/fay/preferences").send({ titles: ["backend"] }).expect(200);
+
+    const res = await request(app).get("/users/fay/matches").expect(200);
+
+    expect(res.body.total).toBe(0);
+  });
+
+  it("filters by seniority and excludes jobs without one", async () => {
+    await seedJobs(pool, [
+      { sourceId: "j6", title: "Sr. Backend Eng (m/f/d)", company: "Hooli", postedAt: "2026-10-25" },
+      { sourceId: "j7", title: "Jr. Backend Engineer !!!", company: "Hooli", postedAt: "2026-10-26" },
+    ]);
+    await request(app)
+      .post("/users/gus/preferences")
+      .send({ titles: ["backend engineer"], seniority: "senior" })
+      .expect(200);
+
+    const res = await request(app).get("/users/gus/matches").expect(200);
+
+    expect(res.body.items.map(sourceIdOf)).toEqual(["j6", "j1"]);
+  });
+
+  it("rejects an unknown seniority", async () => {
+    await request(app)
+      .post("/users/gus/preferences")
+      .send({ titles: ["backend engineer"], seniority: "rockstar" })
+      .expect(400);
   });
 });
 

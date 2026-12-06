@@ -1,5 +1,6 @@
 import pg from "pg";
 import { inject } from "vitest";
+import { normalizeTitle } from "../src/titles.js";
 
 export function testPool(): pg.Pool {
   return new pg.Pool({ connectionString: inject("databaseUrl") });
@@ -20,9 +21,10 @@ export interface JobSeed {
 
 export async function seedJobs(pool: pg.Pool, jobs: JobSeed[]): Promise<void> {
   for (const job of jobs) {
+    const { normalized_title, seniority } = normalizeTitle(job.title);
     await pool.query(
-      `INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
+      `INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url, normalized_title, seniority)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [
         job.sourceId,
         job.title,
@@ -30,6 +32,8 @@ export async function seedJobs(pool: pg.Pool, jobs: JobSeed[]): Promise<void> {
         JSON.stringify(job.location ?? "Berlin"),
         job.postedAt,
         job.url ?? `https://jobs.example.com/${job.sourceId}`,
+        normalized_title,
+        seniority,
       ],
     );
   }

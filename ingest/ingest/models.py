@@ -14,6 +14,8 @@ class Job:
     posted_at: Optional[date]
     url: Optional[str]
     posted_at_estimated: bool = False
+    normalized_title: str = ""
+    seniority: Optional[str] = None
 
 
 @dataclass

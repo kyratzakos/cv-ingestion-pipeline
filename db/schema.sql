@@ -35,3 +35,12 @@ CREATE TABLE rejected_jobs (
 );
 
 CREATE UNIQUE INDEX rejected_jobs_raw_reason_idx ON rejected_jobs (md5(raw::text), reason);
+
+ALTER TABLE jobs ADD COLUMN normalized_title TEXT NOT NULL;
+ALTER TABLE jobs ADD COLUMN seniority TEXT
+    CHECK (seniority IN ('junior', 'mid', 'senior', 'lead', 'principal'));
+CREATE INDEX jobs_normalized_title_idx ON jobs (normalized_title);
+
+ALTER TABLE preferences ADD COLUMN normalized_titles TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE preferences ADD COLUMN seniority TEXT
+    CHECK (seniority IN ('junior', 'mid', 'senior', 'lead', 'principal'));
