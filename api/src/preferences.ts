@@ -12,9 +12,14 @@ export const preferencesSchema = z
     companies: nonEmptyStrings,
     seniority: z.enum(SENIORITIES).optional(),
     location: z.string().trim().min(1).optional(),
+    radius_km: z.number().positive().optional(),
   })
   .refine((p) => (p.titles?.length ?? 0) > 0 || (p.companies?.length ?? 0) > 0, {
     message: "provide at least one of titles or companies",
+  })
+  .refine((p) => p.radius_km === undefined || p.location !== undefined, {
+    message: "radius_km requires location",
+    path: ["radius_km"],
   });
 
 export type Preferences = z.infer<typeof preferencesSchema>;
@@ -24,12 +29,12 @@ export async function savePreferences(db: Db, userId: string, prefs: Preferences
     `WITH u AS (
        INSERT INTO users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING
      )
-     INSERT INTO preferences (user_id, titles, companies, updated_at, normalized_titles, seniority, location)
-     VALUES ($1, $2, $3, now(), $4, $5, $6)
+     INSERT INTO preferences (user_id, titles, companies, updated_at, normalized_titles, seniority, location, radius_km)
+     VALUES ($1, $2, $3, now(), $4, $5, $6, $7)
      ON CONFLICT (user_id) DO UPDATE
        SET titles = EXCLUDED.titles, companies = EXCLUDED.companies, updated_at = now(),
            normalized_titles = EXCLUDED.normalized_titles, seniority = EXCLUDED.seniority,
-           location = EXCLUDED.location`,
+           location = EXCLUDED.location, radius_km = EXCLUDED.radius_km`,
     [
       userId,
       prefs.titles ?? [],
@@ -37,6 +42,7 @@ export async function savePreferences(db: Db, userId: string, prefs: Preferences
       (prefs.titles ?? []).map((t) => normalizeTitle(t).normalized_title),
       prefs.seniority ?? null,
       prefs.location ?? null,
+      prefs.radius_km ?? null,
     ],
   );
 }

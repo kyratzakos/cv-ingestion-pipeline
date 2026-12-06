@@ -42,12 +42,14 @@ export async function seedJobs(pool: pg.Pool, jobs: JobSeed[]): Promise<void> {
 export async function setJobLocation(
   pool: pg.Pool,
   sourceId: string,
-  location: { city: string | null; isRemote?: boolean },
+  location: { city: string | null; isRemote?: boolean; lat?: number; lon?: number },
 ): Promise<void> {
-  await pool.query("UPDATE jobs SET city = $2, is_remote = $3 WHERE source_id = $1", [
+  await pool.query("UPDATE jobs SET city = $2, is_remote = $3, lat = $4, lon = $5 WHERE source_id = $1", [
     sourceId,
     location.city,
     location.isRemote ?? false,
+    location.lat ?? null,
+    location.lon ?? null,
   ]);
 }
 

@@ -33,13 +33,21 @@ export interface MatchPage {
   total: number;
 }
 
+// The user's origin is taken from any geocoded job in their preferred city, so the
+// API needs no gazetteer of its own: ingest already resolved city coordinates.
+const WITHIN_RADIUS = `(p.radius_km IS NOT NULL AND j.lat IS NOT NULL
+    AND (SELECT haversine_km(o.lat, o.lon, j.lat, j.lon)
+         FROM jobs o
+         WHERE lower(o.city) = lower(p.location) AND o.lat IS NOT NULL
+         LIMIT 1) <= p.radius_km)`;
+
 // Each condition sees the job as `j` and the user's preferences row as `p`.
 const MATCH_CONDITIONS = [
   `(cardinality(p.normalized_titles) = 0 OR j.normalized_title = ANY(p.normalized_titles))`,
   `(cardinality(p.companies) = 0
     OR lower(btrim(j.company)) IN (SELECT lower(btrim(c)) FROM unnest(p.companies) c))`,
   `(p.seniority IS NULL OR j.seniority = p.seniority)`,
-  `(p.location IS NULL OR j.is_remote OR lower(j.city) = lower(p.location))`,
+  `(p.location IS NULL OR j.is_remote OR lower(j.city) = lower(p.location) OR ${WITHIN_RADIUS})`,
 ];
 
 export const MATCH_FROM = `
