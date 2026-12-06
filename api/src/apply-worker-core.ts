@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker, type Job } from "bullmq";
 import type { Redis } from "ioredis";
-import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, type ApplicationJobData } from "./apply-queue.js";
+import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, releaseOutstanding, type ApplicationJobData } from "./apply-queue.js";
 import type { Db } from "./db.js";
 
 export type Simulate = (data: ApplicationJobData) => Promise<void>;
@@ -67,8 +67,17 @@ export interface ApplyWorkerOptions {
 export function startApplyWorker({ db, connection, concurrency, simulate = createSimulator() }: ApplyWorkerOptions): Worker<ApplicationJobData> {
   return new Worker<ApplicationJobData>(
     APPLY_QUEUE_NAME,
-    (job: Job<ApplicationJobData>) =>
-      processApplication(db, job.data, { number: job.attemptsMade + 1, max: job.opts.attempts ?? APPLY_ATTEMPTS }, simulate),
+    async (job: Job<ApplicationJobData>) => {
+      const attempt = { number: job.attemptsMade + 1, max: job.opts.attempts ?? APPLY_ATTEMPTS };
+      try {
+        await processApplication(db, job.data, attempt, simulate);
+      } catch (err) {
+        // A retry stays in the user's backlog; only the final failure leaves it.
+        if (attempt.number >= attempt.max) await releaseOutstanding(connection, job.data);
+        throw err;
+      }
+      await releaseOutstanding(connection, job.data);
+    },
     { connection, concurrency },
   );
 }
