@@ -8,7 +8,7 @@ const redisUrl = requireEnv("REDIS_URL");
 const port = Number(process.env.PORT ?? 3000);
 
 const pool = createPool(databaseUrl);
-const redis = createRedis(redisUrl);
+const redis = createRedis(redisUrl, "producer");
 const applyQueue = createApplyQueue(redis);
 const server = createApp({ pool, applyQueue }).listen(port, () => {
   console.log(`api listening on :${port}`);

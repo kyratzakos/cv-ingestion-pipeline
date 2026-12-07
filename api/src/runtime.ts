@@ -6,8 +6,13 @@ export function requireEnv(name: string): string {
   return value;
 }
 
-export function createRedis(url: string): Redis {
-  return new Redis(url, { maxRetriesPerRequest: null });
+export type RedisRole = "worker" | "producer";
+
+export function createRedis(url: string, role: RedisRole): Redis {
+  return new Redis(
+    url,
+    role === "worker" ? { maxRetriesPerRequest: null } : { maxRetriesPerRequest: 1, enableOfflineQueue: false },
+  );
 }
 
 export function onShutdown(...closers: (() => Promise<unknown>)[]): void {

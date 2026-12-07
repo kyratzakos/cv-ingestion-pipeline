@@ -103,6 +103,7 @@ export function startApplyWorker({
     },
     { connection, concurrency, ...workerOptions },
   );
+  worker.on("error", (err) => console.error("apply worker error:", err.message));
   worker.on("failed", (job, err) => {
     if (!job) return;
     void (async () => {

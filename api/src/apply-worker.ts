@@ -17,7 +17,7 @@ const reconcileIntervalMs = positiveIntEnv("APPLY_RECONCILE_INTERVAL_MS", DEFAUL
 const reconcileGraceMs = positiveIntEnv("APPLY_RECONCILE_GRACE_MS", DEFAULT_RECONCILE_GRACE_MS);
 
 const pool = createPool(databaseUrl);
-const connection = createRedis(redisUrl);
+const connection = createRedis(redisUrl, "worker");
 const worker = startApplyWorker({ db: pool, connection, concurrency });
 const queue = createApplyQueue(connection);
 const reconciler = startStrandedReconciler({

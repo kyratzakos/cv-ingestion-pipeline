@@ -18,7 +18,7 @@ export interface ApplyQueueOptions {
 }
 
 export function createApplyQueue(connection: Redis, { backoffMs = DEFAULT_BACKOFF_MS }: ApplyQueueOptions = {}): ApplyQueue {
-  return new Queue<ApplicationJobData>(APPLY_QUEUE_NAME, {
+  const queue = new Queue<ApplicationJobData>(APPLY_QUEUE_NAME, {
     connection,
     defaultJobOptions: {
       attempts: APPLY_ATTEMPTS,
@@ -27,6 +27,8 @@ export function createApplyQueue(connection: Redis, { backoffMs = DEFAULT_BACKOF
       removeOnFail: { count: 10_000 },
     },
   });
+  queue.on("error", (err) => console.error("apply queue error:", err.message));
+  return queue;
 }
 
 export function applicationJobId({ applicationId, generation }: Pick<ApplicationJobData, "applicationId" | "generation">): string {
