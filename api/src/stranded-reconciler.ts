@@ -1,11 +1,12 @@
 import type { Redis } from "ioredis";
 import { applicationJobId, enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
-import { sqlStatus } from "./application-status.js";
+import type { ApplicationStatus } from "./application-status.js";
 import type { Db } from "./db.js";
 
 export const DEFAULT_RECONCILE_INTERVAL_MS = 30_000;
 export const DEFAULT_RECONCILE_GRACE_MS = 60_000;
 const BATCH_SIZE = 500;
+const STRANDED_STATUS: ApplicationStatus = "queued";
 
 export async function reconcileStranded(db: Db, queue: ApplyQueue, graceMs: number): Promise<number> {
   const redis = (await queue.client) as unknown as Redis;
@@ -14,10 +15,10 @@ export async function reconcileStranded(db: Db, queue: ApplyQueue, graceMs: numb
   for (;;) {
     const { rows } = await db.query<ApplicationJobData>(
       `SELECT id::int AS "applicationId", generation, user_id AS "userId" FROM applications
-       WHERE status = ${sqlStatus("queued")} AND updated_at < now() - make_interval(secs => $1::double precision / 1000)
+       WHERE status = $4 AND updated_at < now() - make_interval(secs => $1::double precision / 1000)
          AND id > $2
        ORDER BY id LIMIT $3`,
-      [graceMs, afterId, BATCH_SIZE],
+      [graceMs, afterId, BATCH_SIZE, STRANDED_STATUS],
     );
     if (rows.length === 0) return recovered;
 

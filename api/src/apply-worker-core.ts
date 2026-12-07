@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker, type Job, type WorkerOptions } from "bullmq";
 import type { Redis } from "ioredis";
-import { sqlStatus, type ApplicationStatus } from "./application-status.js";
+import { ACTIVE_STATUSES, type ApplicationStatus } from "./application-status.js";
 import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, advanceClock, type ApplicationJobData } from "./apply-queue.js";
 import type { Db } from "./db.js";
 
@@ -23,19 +23,20 @@ export function createSimulator({
   };
 }
 
-const IS_ACTIVE = `status IN (${sqlStatus("queued")}, ${sqlStatus("processing")})`;
-
 async function updateApplication(
   db: Db,
   data: ApplicationJobData,
+  status: ApplicationStatus,
   set: string,
   values: unknown[] = [],
-  condition?: string,
+  onlyIfActive = false,
 ): Promise<number> {
+  const params: unknown[] = [data.applicationId, data.generation, status, ...values];
+  if (onlyIfActive) params.push(ACTIVE_STATUSES);
   const { rowCount } = await db.query(
-    `UPDATE applications SET ${set}, updated_at = now()
-     WHERE id = $1 AND generation = $2${condition ? ` AND ${condition}` : ""}`,
-    [data.applicationId, data.generation, ...values],
+    `UPDATE applications SET status = $3, ${set}, updated_at = now()
+     WHERE id = $1 AND generation = $2${onlyIfActive ? ` AND status = ANY($${params.length}::text[])` : ""}`,
+    params,
   );
   return rowCount ?? 0;
 }
@@ -46,22 +47,22 @@ export async function processApplication(
   attempt: { number: number; max: number },
   simulate: Simulate,
 ): Promise<void> {
-  const claimed = await updateApplication(db, data, `status = ${sqlStatus("processing")}, attempts = $3`, [attempt.number], IS_ACTIVE);
+  const claimed = await updateApplication(db, data, "processing", "attempts = $4", [attempt.number], true);
   if (claimed === 0) return;
 
   try {
     await simulate(data);
   } catch (err) {
     const next: ApplicationStatus = attempt.number >= attempt.max ? "failed" : "queued";
-    await updateApplication(db, data, "status = $3, last_error = $4", [next, String(err instanceof Error ? err.message : err)]);
+    await updateApplication(db, data, next, "last_error = $4", [String(err instanceof Error ? err.message : err)]);
     throw err;
   }
 
-  await updateApplication(db, data, `status = ${sqlStatus("succeeded")}, last_error = NULL`);
+  await updateApplication(db, data, "succeeded", "last_error = NULL");
 }
 
 export async function markFailed(db: Db, data: ApplicationJobData, error: string): Promise<void> {
-  await updateApplication(db, data, `status = ${sqlStatus("failed")}, last_error = $3`, [error], IS_ACTIVE);
+  await updateApplication(db, data, "failed", "last_error = $4", [error], true);
 }
 
 export interface ApplyWorkerOptions {

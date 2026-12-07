@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
-import { sqlStatus, type ApplicationStatus } from "./application-status.js";
+import { statuses, type ApplicationStatus } from "./application-status.js";
 import type { Db } from "./db.js";
 import { MATCH_FROM_WHERE } from "./matches.js";
 import { requireUser } from "./users.js";
@@ -26,11 +26,11 @@ const START_RUN_SQL = `
   matched AS (SELECT j.id ${MATCH_FROM_WHERE}),
   upserted AS (
     INSERT INTO applications (user_id, job_id, run_id, status)
-    SELECT $1, m.id, r.id, ${sqlStatus("queued")} FROM matched m CROSS JOIN new_run r
+    SELECT $1, m.id, r.id, $2::text FROM matched m CROSS JOIN new_run r
     ON CONFLICT (user_id, job_id) DO UPDATE
-      SET run_id = EXCLUDED.run_id, status = ${sqlStatus("queued")}, attempts = 0, last_error = NULL,
+      SET run_id = EXCLUDED.run_id, status = $2, attempts = 0, last_error = NULL,
           generation = applications.generation + 1, updated_at = now()
-      WHERE applications.status = ${sqlStatus("failed")}
+      WHERE applications.status = $3
     RETURNING id, generation
   ),
   run AS (
@@ -48,7 +48,7 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
     matched: number;
     enqueued: number;
     applications: Omit<ApplicationJobData, "userId">[];
-  }>(START_RUN_SQL, [userId]);
+  }>(START_RUN_SQL, [userId, ...statuses("queued", "failed")]);
   const run = rows[0];
   const applications = run.applications.map((a) => ({ ...a, userId }));
 
@@ -56,9 +56,9 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
     await enqueueApplications(queue, applications);
   } catch (err) {
     await db.query(
-      `UPDATE applications SET status = ${sqlStatus("failed")}, last_error = 'enqueue failed', updated_at = now()
-       WHERE run_id = $1 AND status = ${sqlStatus("queued")}`,
-      [run.run_id],
+      `UPDATE applications SET status = $2, last_error = 'enqueue failed', updated_at = now()
+       WHERE run_id = $1 AND status = $3`,
+      [run.run_id, ...statuses("failed", "queued")],
     );
     throw err;
   }
@@ -69,16 +69,16 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
 export async function getApplyRun(db: Db, userId: string, runId: number): Promise<ApplyRunStatus | undefined> {
   const { rows } = await db.query(
     `SELECT r.id::int AS run_id, r.user_id, r.created_at, r.matched, r.enqueued,
-            count(a.id) FILTER (WHERE a.status = ${sqlStatus("queued")})::int     AS queued,
-            count(a.id) FILTER (WHERE a.status = ${sqlStatus("processing")})::int AS processing,
-            count(a.id) FILTER (WHERE a.status = ${sqlStatus("succeeded")})::int  AS succeeded,
-            count(a.id) FILTER (WHERE a.status = ${sqlStatus("failed")})::int     AS failed,
+            count(a.id) FILTER (WHERE a.status = $3)::int AS queued,
+            count(a.id) FILTER (WHERE a.status = $4)::int AS processing,
+            count(a.id) FILTER (WHERE a.status = $5)::int AS succeeded,
+            count(a.id) FILTER (WHERE a.status = $6)::int AS failed,
             coalesce(sum(a.attempts), 0)::int                       AS attempts
      FROM apply_runs r
      LEFT JOIN applications a ON a.run_id = r.id
      WHERE r.id = $1 AND r.user_id = $2
      GROUP BY r.id`,
-    [runId, userId],
+    [runId, userId, ...statuses("queued", "processing", "succeeded", "failed")],
   );
   const r = rows[0];
   if (!r) return undefined;
