@@ -21,9 +21,18 @@ export function createApp({ pool, applyQueue }: AppDeps): Express {
   app.use(matchesRouter(pool));
   if (applyQueue) app.use(applyRunsRouter(pool, applyQueue));
 
-  const onError: ErrorRequestHandler = (err, _req, res, _next) => {
+  const onError: ErrorRequestHandler = (err, _req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
     if (err?.type === "entity.parse.failed") {
       res.status(400).json({ error: "invalid JSON body" });
+      return;
+    }
+    const status = Number(err?.status ?? err?.statusCode);
+    if (status >= 400 && status < 500) {
+      res.status(status).json({ error: err.expose && err.message ? err.message : "bad request" });
       return;
     }
     console.error(err);

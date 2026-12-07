@@ -15,12 +15,23 @@ export function createRedis(url: string, role: RedisRole): Redis {
   );
 }
 
+export function shutdownOnce(closers: (() => Promise<unknown>)[]): () => Promise<void> {
+  let running: Promise<void> | undefined;
+  return () =>
+    (running ??= (async () => {
+      for (const close of closers) {
+        try {
+          await close();
+        } catch (err) {
+          console.error("shutdown step failed:", err);
+        }
+      }
+    })());
+}
+
 export function onShutdown(...closers: (() => Promise<unknown>)[]): void {
-  const shutdown = () => {
-    void closers
-      .reduce<Promise<unknown>>((done, close) => done.then(close), Promise.resolve())
-      .then(() => process.exit(0));
-  };
-  process.on("SIGTERM", shutdown);
-  process.on("SIGINT", shutdown);
+  const shutdown = shutdownOnce(closers);
+  const exit = () => void shutdown().then(() => process.exit(0));
+  process.on("SIGTERM", exit);
+  process.on("SIGINT", exit);
 }

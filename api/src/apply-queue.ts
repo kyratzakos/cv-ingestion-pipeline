@@ -76,7 +76,11 @@ export async function advanceClock(redis: RedisLike, priority: number): Promise<
 
 function groupByUser(applications: ApplicationJobData[]): Map<string, ApplicationJobData[]> {
   const byUser = new Map<string, ApplicationJobData[]>();
-  for (const a of applications) byUser.set(a.userId, [...(byUser.get(a.userId) ?? []), a]);
+  for (const a of applications) {
+    const list = byUser.get(a.userId);
+    if (list) list.push(a);
+    else byUser.set(a.userId, [a]);
+  }
   return byUser;
 }
 

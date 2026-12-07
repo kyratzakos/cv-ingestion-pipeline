@@ -63,7 +63,7 @@ cd api && npm ci && npm test
 npx tsc --noEmit   # typecheck
 ```
 
-There are 112 pytest and 86 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
+There are 112 pytest and 91 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
 
 ## Design decisions
 
