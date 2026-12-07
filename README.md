@@ -146,3 +146,17 @@ Observed end to end: one user had 1,145 applications queued. A second user enque
 The implementation of the above repo was built with Claude Code (Opus 5.5 on High and Medium): stress-testing the plan, breaking it into tickets, parallel implementer agents writing code and tests ticket by ticket (test-first). 
 
 I chose the design decisions above, reviewed every ticket and committed each one manually.
+
+### Skills
+
+Skills I used while building this repo. Most of them come from Matt's Pocock skill repo.
+
+- /grilling — stress-tests a plan or design by questioning it hard before any code is written.
+- /to-tickets — turns an agreed plan into tickets as markdown files under `.scratch/<feature>/`.
+- /triage — sorts those tickets with the status labels (`needs-triage`, `ready-for-agent`, and so on).
+- /implement-spec — implements a ticket or spec, test-first.
+
+Work Type Breakdown (source /team-onboarding):
+  
+- Plan Design 50%
+- Improve Quality 50%
