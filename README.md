@@ -1,2 +1,138 @@
 # cv-ingestion-pipeline
-A service that ingests job postings, matches them to users and queues application runs
+
+A service that ingests messy job postings, matches them to user preferences and queues application runs fairly between users.
+
+- **ingest** (Python): one-shot worker. Loads `jobs.json`, validates, normalizes titles and locations, deduplicates and writes to Postgres. Broken records are logged and stored in `rejected_jobs`.
+- **api** (Node.js, Express, TypeScript): preferences, paginated matches and apply-runs.
+- **apply-worker** (Node.js, BullMQ): processes queued applications from Redis.
+- **postgres** and **redis**.
+
+## Running it
+
+```sh
+docker compose up --build
+```
+
+Postgres starts and loads `db/schema.sql`, ingest runs once and exits, then the api and apply-worker start. Ingest ends with a summary line:
+
+```
+ingest done: read=5000 rejected=141 stored=3684 merged=1175
+```
+
+The API listens on `http://localhost:3000`. The schema is applied only when the Postgres volume is created (there are no migrations), so after a schema change run `docker compose down -v` to start fresh. Re-running ingest against an existing database is safe: inserts are `ON CONFLICT DO NOTHING`.
+
+### Configuration
+
+All variables are optional. See `.env.example`.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `API_PORT`, `POSTGRES_PORT`, `REDIS_PORT` | 3000, 5432, 6379 | Host ports, if the defaults are taken |
+| `INGEST_REFERENCE_DATE` | day of the run | `YYYY-MM-DD` date that relative dates ("3 days ago") are resolved against. Set it for reproducible ingests. An invalid value aborts ingest. |
+| `APPLY_CONCURRENCY` | 5 | Applications the apply-worker processes in parallel |
+
+### Example calls
+
+```sh
+# Save preferences. titles and/or companies are required; seniority, location and radius_km are optional.
+curl -X POST localhost:3000/users/alice/preferences -H 'content-type: application/json' \
+  -d '{"titles":["Backend Engineer"],"seniority":"senior","location":"Athens","radius_km":600}'
+
+# Matches, newest first. page defaults to 1, limit to 20 (max 100).
+curl 'localhost:3000/users/alice/matches?page=1&limit=10'
+
+# Queue an application for every current match. Returns {"run_id","enqueued","skipped"}.
+curl -X POST localhost:3000/users/alice/apply-runs
+
+# Progress of a run: counts per status, total attempts, done.
+curl localhost:3000/users/alice/apply-runs/1
+```
+
+Calling `apply-runs` twice in a row enqueues nothing the second time (`"enqueued":0,"skipped":N`).
+
+### Tests
+
+```sh
+# Python ingest tests (pure, no database), run in the ingest image
+docker compose run --rm --no-deps --build ingest pytest -q
+
+# API tests (Vitest + supertest). Needs Docker: Testcontainers starts a throwaway Postgres and Redis.
+cd api && npm ci && npm test
+npx tsc --noEmit   # typecheck
+```
+
+There are 102 pytest and 66 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
+
+## Design decisions
+
+### Broken records
+
+A record is rejected (logged with its reason and stored in `rejected_jobs` together with the raw JSON) when it is not an object, when `title` or `company` is missing or blank, when `posted_at` is missing, unparseable or an impossible date, or when no usable location can be found (see below). `posted_at` is checked first, so a record with several faults is reported under its date problem. Rejects are deduplicated on the raw record plus reason, so re-running ingest does not duplicate them. On the provided dataset, 141 of 5,000 records are rejected.
+
+### Relative dates
+
+`today`, `yesterday`, `N days/weeks/months ago`, `a week/month ago` and `last week/month` are resolved against `INGEST_REFERENCE_DATE`, or the day of the run. These rows get `posted_at_estimated = true`, so callers can tell a real date from an estimate. A relative date only makes sense against when the data was exported; we don't know that, so the reference date is a setting rather than hidden in the code.
+
+### Locations
+
+Locations come as strings (`"Berlin"`, `"Athens, GR"`), objects (`{"city": ...}`), `Remote (City)`, or junk such as numbers. They are resolved against a small static table of the six cities in the dataset, which also gives country and coordinates. When the field is unusable we try to recover from the title: a `[City]` tag gives the city, and a remote marker (`- Remote`, `(100% Remote)`) makes the job remote with no city. If the field and a title tag disagree, the field wins and a warning is logged. A record with no city and no remote marker is rejected. `Remote (UnknownCity)` counts as unusable.
+
+### Title normalization
+
+Rule-based, with no LLM. Titles are lowercased, then gender tags (`(m/f/d)`), work-mode noise (`- Remote`, `(Hybrid)`), bracket tags, `urgent` and `!` are stripped. Seniority words (`jr`, `junior`, `mid`, `sr`, `senior`, `lead`, `principal`) are pulled into a separate `seniority` field, and `eng`/`dev` are expanded. `Sr. Backend Eng (m/f/d)` and `Senior Backend Engineer – Remote` both become `backend engineer` with seniority `senior`.
+
+The API normalizes the user's desired titles with the same rules, ported to TypeScript (`api/src/titles.ts`). To stop the two copies drifting, both are tested against one shared fixture, `fixtures/normalization-cases.json`.
+
+### Deduplication
+
+Two postings are the same position when they share company (trimmed, case-insensitive), normalized title, seniority and city, and were posted within 7 days of the earliest posting in the group. The window is anchored on the first posting, not chained, so a weekly repost doesn't merge forever. Postings with the same URL (ignoring query string, fragment, trailing slash and scheme/host case) are always merged, whatever their date or title. The earliest posting survives. It records the merged ids in `merged_source_ids` and is remote if any member was. On the dataset, 1,175 postings merge away and 3,684 jobs are stored.
+
+Dedup runs in ingest, so matching searches the smaller table. The `stored=` count in the summary is attempted inserts, not rows actually written on a re-run.
+
+### Matching
+
+Preferences need at least one of `titles` or `companies`. Location alone would match thousands of rows and is rejected. Every given filter must match (AND):
+
+- **titles**: exact match on normalized title against any desired title. `backend` does not match `backend engineer`. Seniority in a desired title is stripped, so `Senior Backend Engineer` matches every seniority. To filter by level, use the explicit `seniority` field.
+- **companies**: case-insensitive, trimmed.
+- **location**: a job matches if it is remote, in that city, or, when `radius_km` is set, within that distance (haversine, in SQL). The user's origin is taken from any stored job in that city, so the API needs no copy of the city table. If no job exists in that city, the radius has no effect.
+
+Results are ordered by `posted_at` newest first, paginated with `page`/`limit` and returned with a `total`.
+
+### Apply-runs, idempotency and retries
+
+`POST /users/:id/apply-runs` runs one SQL statement that creates an `apply_runs` row and upserts an `applications` row per current match, unique on `(user_id, job_id)`. Pairs that are already queued, processing or succeeded are skipped, so calling it twice never applies twice, even concurrently. Pairs that previously failed are moved to the new run and re-enqueued with an incremented `generation`. The BullMQ job id is `app-<applicationId>-g<generation>`, so BullMQ itself also refuses duplicates, and a stale job from an earlier generation can't overwrite a newer one.
+
+The worker simulates each application with a 200–800 ms delay and a 10% failure rate. Failures retry up to 3 attempts with exponential backoff (1 s, 2 s). After the last attempt the application is marked `failed` and a later run picks it up. If enqueueing to Redis fails, the run's rows are marked failed for the same reason.
+
+### Fair queueing
+
+Fair queueing uses plain BullMQ priorities. Each application is enqueued with `priority` set to its position in that user's outstanding backlog (1st job gets 1, 500th gets 500). The backlog is a per-user Redis set of job ids. It grows atomically on enqueue (a Lua script) and shrinks when an application finally succeeds or exhausts its retries; retries keep their slot. BullMQ serves lower priority numbers first. A user who enqueues 5 jobs gets slots 1–5 and goes ahead of most of a 500-job backlog instead of waiting behind it. This needs no BullMQ Pro groups. We use a set rather than an INCR/DECR counter so that removing the same job twice is harmless.
+
+Observed end to end: one user had 1,145 applications queued. A second user enqueued 3 a few seconds later, and their run finished while the first user still had 1,111 queued. A test (`api/test/fair-queue.test.ts`) checks the 500-vs-5 case against a real worker.
+
+## Trade-offs
+
+- **Fairness is position-based, not strict round-robin.** Priorities are fixed at enqueue time and never re-balanced, so a steady stream of newcomers can delay the tail of a huge backlog. Prioritized inserts are $O(log n)$ rather than $O(1)$. If a worker crashes between the DB update and the set removal, a stale id can stay in the set and slightly deprioritize that user's future jobs. Priorities are capped at BullMQ's limit of 2^21.
+- **Static city table.** Six cities cover this dataset. Real data needs a geocoder or gazetteer, and the radius origin lookup in the API assumes at least one job exists in the user's city.
+- **Exact title matching.** Predictable and index-friendly, but `backend` does not find `backend engineer`. Fuzzy matching was left out on purpose: it is easy to add badly.
+- **Title rules exist twice** (Python and TypeScript). The shared fixture keeps them in sync, but it is still duplication.
+- **Ingest is one batch.** The whole file is loaded into memory and deduplicated against itself, not against what is already in the database. That is fine for 5,000 records, but not for a continuous feed.
+- **No migrations.** One schema file, re-created with `down -v`.
+- **OFFSET pagination**, which gets slower on deep pages and can shift if new jobs arrive between pages.
+
+## With more time
+
+- Authentication: right now any caller can act as any user id.
+- Deduplicate incrementally against the database, so ingest can run on a stream or a schedule.
+- A real geocoder and a proper location model (countries, multiple cities, hybrid).
+- Fuzzy or synonym title matching (e.g. trigram similarity) with ranking, plus keyset pagination.
+- Re-balance queue priorities periodically, or move to per-user group queues (BullMQ Pro groups or one queue per user with a round-robin dispatcher) for strict fairness.
+- A reconciliation job that rebuilds each user's outstanding set from the `applications` table, to clear stale entries after crashes.
+- Migrations (e.g. node-pg-migrate or Alembic), structured logging and metrics (queue depth per user, reject reasons), and an OpenAPI spec.
+
+## Where AI was used
+
+The implementation of the above repo was built with Claude Code (Opus 5.5 on High and Medium): stress-testing the plan, breaking it into tickets, parallel implementer agents writing code and tests ticket by ticket (test-first). 
+
+I chose the design decisions above, reviewed every ticket and committed each one manually.
