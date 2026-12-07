@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from ingest.pipeline import process
+from ingest.pipeline import process_records
 
 
 def record(**overrides):
@@ -19,13 +19,14 @@ def record(**overrides):
 
 
 def only_job(**overrides):
-    result = process([record(**overrides)])
+    result = process_records([record(**overrides)])
     assert result.rejects == []
     return result.jobs[0]
 
 
 def location_of(job):
-    return (job.city, job.country, job.is_remote, job.lat, job.lon)
+    loc = job.location
+    return (loc.city, loc.country, loc.is_remote, loc.lat, loc.lon)
 
 
 BERLIN = ("Berlin", "DE", False, 52.52, 13.405)
@@ -68,7 +69,7 @@ def test_remote_with_city_keeps_the_city_and_is_remote():
 def test_title_remote_markers_make_the_job_remote(title):
     job = only_job(title=title, location="Berlin")
 
-    assert (job.city, job.is_remote) == ("Berlin", True)
+    assert (job.location.city, job.location.is_remote) == ("Berlin", True)
 
 
 @pytest.mark.parametrize(
@@ -81,7 +82,7 @@ def test_title_remote_markers_make_the_job_remote(title):
     ],
 )
 def test_titles_without_a_remote_marker_stay_on_site(title):
-    assert only_job(title=title, location="Berlin").is_remote is False
+    assert only_job(title=title, location="Berlin").location.is_remote is False
 
 
 ATHENS = ("Athens", "GR", False, 37.9838, 23.7275)
@@ -98,7 +99,7 @@ def test_missing_location_field_is_recovered_from_the_title():
     raw = record(title="QA Engineer [Athens]")
     del raw["location"]
 
-    assert location_of(process([raw]).jobs[0]) == ATHENS
+    assert location_of(process_records([raw]).jobs[0]) == ATHENS
 
 
 @pytest.mark.parametrize("location", UNUSABLE_LOCATIONS)
@@ -111,14 +112,14 @@ def test_unusable_location_with_only_a_remote_marker_is_remote_without_city(loca
 def test_recovered_title_city_with_a_remote_marker_is_remote_in_that_city():
     job = only_job(title="QA Engineer [Athens] - Remote", location=12345)
 
-    assert (job.city, job.is_remote) == ("Athens", True)
+    assert (job.location.city, job.location.is_remote) == ("Athens", True)
 
 
 @pytest.mark.parametrize(
     "title", ["Backend Engineer", "Backend Engineer [Atlantis]", "Backend Engineer | Hybrid"]
 )
 def test_unusable_location_without_title_hint_is_rejected(title):
-    result = process([record(id="x", title=title, location=12345)])
+    result = process_records([record(id="x", title=title, location=12345)])
 
     assert result.jobs == []
     assert [(r.source_id, r.reason) for r in result.rejects] == [("x", "unrecognized location")]
@@ -128,7 +129,7 @@ def test_title_city_conflicting_with_the_field_keeps_the_field_and_warns(caplog)
     with caplog.at_level(logging.WARNING):
         job = only_job(id="c1", title="QA Engineer [Athens]", location="Lisbon, PT")
 
-    assert job.city == "Lisbon"
+    assert job.location.city == "Lisbon"
     assert any(
         r.levelno == logging.WARNING and "c1" in r.getMessage() and "Athens" in r.getMessage()
         for r in caplog.records

@@ -1,20 +1,7 @@
 import { Router } from "express";
-import { z } from "zod";
 import type { Db } from "./db.js";
-import { parseOr400 } from "./validation.js";
-
-export const DEFAULT_LIMIT = 20;
-export const MAX_LIMIT = 100;
-
-export const paginationSchema = z.object({
-  page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce
-    .number()
-    .int()
-    .min(1)
-    .default(DEFAULT_LIMIT)
-    .transform((n) => Math.min(n, MAX_LIMIT)),
-});
+import { requireUser } from "./users.js";
+import { paginationSchema, parseOr400 } from "./validation.js";
 
 export interface MatchItem {
   id: number;
@@ -52,24 +39,19 @@ const MATCH_CONDITIONS = [
   `(p.location IS NULL OR j.is_remote OR lower(j.city) = lower(p.location) OR ${WITHIN_RADIUS})`,
 ];
 
-export const MATCH_FROM = `
+export const MATCH_FROM_WHERE = `
   FROM jobs j
   JOIN preferences p ON p.user_id = $1
   WHERE ${MATCH_CONDITIONS.join("\n    AND ")}`;
 
-export async function userExists(db: Db, userId: string): Promise<boolean> {
-  const { rowCount } = await db.query("SELECT 1 FROM users WHERE id = $1", [userId]);
-  return (rowCount ?? 0) > 0;
-}
-
 export async function findMatches(db: Db, userId: string, page: number, limit: number): Promise<MatchPage> {
   const [count, rows] = await Promise.all([
-    db.query<{ total: string }>(`SELECT count(*) AS total ${MATCH_FROM}`, [userId]),
+    db.query<{ total: string }>(`SELECT count(*) AS total ${MATCH_FROM_WHERE}`, [userId]),
     db.query<MatchItem>(
       `SELECT j.id::int AS id, j.source_id, j.title, j.company, j.location_raw AS location,
               to_char(j.posted_at, 'YYYY-MM-DD') AS posted_at, j.url,
               j.city, j.is_remote
-       ${MATCH_FROM}
+       ${MATCH_FROM_WHERE}
        ORDER BY j.posted_at DESC NULLS LAST, j.id DESC
        LIMIT $2 OFFSET $3`,
       [userId, limit, (page - 1) * limit],
@@ -84,10 +66,7 @@ export function matchesRouter(db: Db): Router {
   router.get("/users/:id/matches", async (req, res) => {
     const pagination = parseOr400(paginationSchema, req.query, res);
     if (!pagination) return;
-    if (!(await userExists(db, req.params.id))) {
-      res.status(404).json({ error: "user not found" });
-      return;
-    }
+    if (!(await requireUser(db, req.params.id, res))) return;
     res.json(await findMatches(db, req.params.id, pagination.page, pagination.limit));
   });
 

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ingest.pipeline import process
+from ingest.pipeline import process_records
 from ingest.titles import normalize_title
 
 
@@ -24,7 +24,7 @@ def test_shared_normalization_cases(case):
 
 
 def test_ingested_jobs_carry_normalized_title_and_seniority():
-    result = process([
+    result = process_records([
         {"id": "a", "title": "Sr. Backend Eng (m/f/d)", "company": "Initech", "posted_at": "2026-10-01", "location": "Berlin"},
         {"id": "b", "title": "Senior Backend Engineer – Remote", "company": "Hooli", "posted_at": "2026-10-01", "location": "Berlin"},
         {"id": "c", "title": "Backend Engineer", "company": "Initech", "posted_at": "2026-10-01", "location": "Berlin"},

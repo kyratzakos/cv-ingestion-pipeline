@@ -3,7 +3,7 @@ from datetime import date
 import pytest
 
 from ingest.dates import reference_date_from_env
-from ingest.pipeline import process
+from ingest.pipeline import process_records
 
 REFERENCE = date(2026, 11, 3)
 
@@ -22,7 +22,7 @@ def record(**overrides):
 
 
 def ingest_one(posted_at):
-    return process([record(posted_at=posted_at)], reference_date=REFERENCE)
+    return process_records([record(posted_at=posted_at)], reference_date=REFERENCE)
 
 
 def test_yesterday_resolves_against_reference_date_and_is_estimated():
@@ -58,7 +58,7 @@ def test_relative_phrases_resolve_against_reference_date(phrase, expected):
 
 
 def test_month_arithmetic_clamps_to_last_day_of_month():
-    result = process([record(posted_at="1 month ago")], reference_date=date(2026, 3, 31))
+    result = process_records([record(posted_at="1 month ago")], reference_date=date(2026, 3, 31))
 
     assert result.jobs[0].posted_at == date(2026, 2, 28)
 

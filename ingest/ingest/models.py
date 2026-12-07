@@ -4,6 +4,17 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, List, Optional
 
+from ingest.titles import Seniority
+
+
+@dataclass(frozen=True)
+class Location:
+    city: Optional[str]
+    country: Optional[str]
+    is_remote: bool
+    lat: Optional[float]
+    lon: Optional[float]
+
 
 @dataclass
 class Job:
@@ -13,14 +24,10 @@ class Job:
     location_raw: Any
     posted_at: Optional[date]
     url: Optional[str]
+    location: Location
     posted_at_estimated: bool = False
     normalized_title: str = ""
-    seniority: Optional[str] = None
-    city: Optional[str] = None
-    country: Optional[str] = None
-    is_remote: bool = False
-    lat: Optional[float] = None
-    lon: Optional[float] = None
+    seniority: Optional[Seniority] = None
     merged_source_ids: List[str] = field(default_factory=list)
 
 

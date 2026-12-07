@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker, type Job, type WorkerOptions } from "bullmq";
 import type { Redis } from "ioredis";
+import { sqlStatus, type ApplicationStatus } from "./application-status.js";
 import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, advanceClock, type ApplicationJobData } from "./apply-queue.js";
 import type { Db } from "./db.js";
 
@@ -24,45 +25,48 @@ export function createSimulator({
   };
 }
 
+const IS_ACTIVE = `status IN (${sqlStatus("queued")}, ${sqlStatus("processing")})`;
+
+// Every write is guarded on generation so a stale job from an earlier run never touches a
+// re-enqueued row. `values` become $3, $4, …; `condition` narrows the WHERE further.
+// Returns the number of rows updated.
+async function updateApplication(
+  db: Db,
+  data: ApplicationJobData,
+  set: string,
+  values: unknown[] = [],
+  condition?: string,
+): Promise<number> {
+  const { rowCount } = await db.query(
+    `UPDATE applications SET ${set}, updated_at = now()
+     WHERE id = $1 AND generation = $2${condition ? ` AND ${condition}` : ""}`,
+    [data.applicationId, data.generation, ...values],
+  );
+  return rowCount ?? 0;
+}
+
 export async function processApplication(
   db: Db,
   data: ApplicationJobData,
   attempt: { number: number; max: number },
   simulate: Simulate,
 ): Promise<void> {
-  // Guard on generation so a stale job from an earlier run never touches a re-enqueued row.
-  const claimed = await db.query(
-    `UPDATE applications SET status = 'processing', attempts = $3, updated_at = now()
-     WHERE id = $1 AND generation = $2 AND status IN ('queued', 'processing')`,
-    [data.applicationId, data.generation, attempt.number],
-  );
-  if (claimed.rowCount === 0) return;
+  const claimed = await updateApplication(db, data, `status = ${sqlStatus("processing")}, attempts = $3`, [attempt.number], IS_ACTIVE);
+  if (claimed === 0) return;
 
   try {
     await simulate(data);
   } catch (err) {
-    const final = attempt.number >= attempt.max;
-    await db.query(
-      `UPDATE applications SET status = $3, last_error = $4, updated_at = now()
-       WHERE id = $1 AND generation = $2`,
-      [data.applicationId, data.generation, final ? "failed" : "queued", String(err instanceof Error ? err.message : err)],
-    );
+    const next: ApplicationStatus = attempt.number >= attempt.max ? "failed" : "queued";
+    await updateApplication(db, data, "status = $3, last_error = $4", [next, String(err instanceof Error ? err.message : err)]);
     throw err;
   }
 
-  await db.query(
-    `UPDATE applications SET status = 'succeeded', last_error = NULL, updated_at = now()
-     WHERE id = $1 AND generation = $2`,
-    [data.applicationId, data.generation],
-  );
+  await updateApplication(db, data, `status = ${sqlStatus("succeeded")}, last_error = NULL`);
 }
 
 export async function markFailed(db: Db, data: ApplicationJobData, error: string): Promise<void> {
-  await db.query(
-    `UPDATE applications SET status = 'failed', last_error = $3, updated_at = now()
-     WHERE id = $1 AND generation = $2 AND status IN ('queued', 'processing')`,
-    [data.applicationId, data.generation, error],
-  );
+  await updateApplication(db, data, `status = ${sqlStatus("failed")}, last_error = $3`, [error], IS_ACTIVE);
 }
 
 export interface ApplyWorkerOptions {

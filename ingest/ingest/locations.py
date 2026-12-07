@@ -2,19 +2,10 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any, Optional
 
-from ingest.models import Rejected
-
-
-@dataclass(frozen=True)
-class Location:
-    city: Optional[str]
-    country: Optional[str]
-    is_remote: bool
-    lat: Optional[float]
-    lon: Optional[float]
+from ingest.models import Location, Rejected
 
 
 KNOWN_CITIES = {

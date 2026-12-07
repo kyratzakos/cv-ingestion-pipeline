@@ -7,7 +7,7 @@ import sys
 import psycopg
 
 from ingest.dates import reference_date_from_env
-from ingest.pipeline import process
+from ingest.pipeline import process_records
 from ingest.rejects import store_rejects
 from ingest.store import store_jobs
 
@@ -19,7 +19,7 @@ def main() -> int:
     with open(path, encoding="utf-8") as f:
         records = json.load(f)
 
-    result = process(records, reference_date_from_env(os.environ))
+    result = process_records(records, reference_date_from_env(os.environ))
     for reject in result.rejects:
         print(f"reject source_id={reject.source_id} reason={reject.reason}")
 

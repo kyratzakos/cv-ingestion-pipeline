@@ -1,12 +1,11 @@
 import { Router } from "express";
 import { z } from "zod";
 import { applicationJobId, enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
+import { sqlStatus, type ApplicationStatus } from "./application-status.js";
 import type { Db } from "./db.js";
-import { MATCH_FROM, userExists } from "./matches.js";
+import { MATCH_FROM_WHERE } from "./matches.js";
+import { requireUser } from "./users.js";
 import { parseOr400 } from "./validation.js";
-
-export const APPLICATION_STATUSES = ["queued", "processing", "succeeded", "failed"] as const;
-export type ApplicationStatus = (typeof APPLICATION_STATUSES)[number];
 
 export interface ApplyRunCreated {
   run_id: number;
@@ -26,20 +25,20 @@ export interface ApplyRunStatus extends ApplyRunCreated {
 // a pair that is queued/processing/succeeded is left alone (skipped); a failed pair is moved
 // to this run with a new generation and re-enqueued.
 const START_RUN_SQL = `
-  WITH run_id AS (SELECT nextval(pg_get_serial_sequence('apply_runs', 'id')) AS id),
-  matched AS (SELECT j.id ${MATCH_FROM}),
+  WITH new_run AS (SELECT nextval(pg_get_serial_sequence('apply_runs', 'id')) AS id),
+  matched AS (SELECT j.id ${MATCH_FROM_WHERE}),
   upserted AS (
     INSERT INTO applications (user_id, job_id, run_id, status)
-    SELECT $1, m.id, r.id, 'queued' FROM matched m CROSS JOIN run_id r
+    SELECT $1, m.id, r.id, ${sqlStatus("queued")} FROM matched m CROSS JOIN new_run r
     ON CONFLICT (user_id, job_id) DO UPDATE
-      SET run_id = EXCLUDED.run_id, status = 'queued', attempts = 0, last_error = NULL,
+      SET run_id = EXCLUDED.run_id, status = ${sqlStatus("queued")}, attempts = 0, last_error = NULL,
           generation = applications.generation + 1, updated_at = now()
-      WHERE applications.status = 'failed'
+      WHERE applications.status = ${sqlStatus("failed")}
     RETURNING id, generation
   ),
   run AS (
     INSERT INTO apply_runs (id, user_id, matched, enqueued)
-    SELECT r.id, $1, (SELECT count(*) FROM matched), (SELECT count(*) FROM upserted) FROM run_id r
+    SELECT r.id, $1, (SELECT count(*) FROM matched), (SELECT count(*) FROM upserted) FROM new_run r
     RETURNING id, matched, enqueued
   )
   SELECT run.id::int AS run_id, run.matched, run.enqueued,
@@ -61,8 +60,8 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
   } catch (err) {
     // Rows we could not enqueue are marked failed so the next run picks them up again.
     await db.query(
-      `UPDATE applications SET status = 'failed', last_error = 'enqueue failed', updated_at = now()
-       WHERE run_id = $1 AND status = 'queued'`,
+      `UPDATE applications SET status = ${sqlStatus("failed")}, last_error = 'enqueue failed', updated_at = now()
+       WHERE run_id = $1 AND status = ${sqlStatus("queued")}`,
       [run.run_id],
     );
     throw err;
@@ -78,7 +77,7 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
 async function requeueStranded(db: Db, queue: ApplyQueue, userId: string, currentRunId: number): Promise<void> {
   const { rows } = await db.query<{ applicationId: number; generation: number }>(
     `SELECT id AS "applicationId", generation FROM applications
-     WHERE user_id = $1 AND status = 'queued' AND run_id <> $2`,
+     WHERE user_id = $1 AND status = ${sqlStatus("queued")} AND run_id <> $2`,
     [userId, currentRunId],
   );
   const stranded: ApplicationJobData[] = [];
@@ -92,10 +91,10 @@ async function requeueStranded(db: Db, queue: ApplyQueue, userId: string, curren
 export async function getApplyRun(db: Db, userId: string, runId: number): Promise<ApplyRunStatus | undefined> {
   const { rows } = await db.query(
     `SELECT r.id::int AS run_id, r.user_id, r.created_at, r.matched, r.enqueued,
-            count(a.id) FILTER (WHERE a.status = 'queued')::int     AS queued,
-            count(a.id) FILTER (WHERE a.status = 'processing')::int AS processing,
-            count(a.id) FILTER (WHERE a.status = 'succeeded')::int  AS succeeded,
-            count(a.id) FILTER (WHERE a.status = 'failed')::int     AS failed,
+            count(a.id) FILTER (WHERE a.status = ${sqlStatus("queued")})::int     AS queued,
+            count(a.id) FILTER (WHERE a.status = ${sqlStatus("processing")})::int AS processing,
+            count(a.id) FILTER (WHERE a.status = ${sqlStatus("succeeded")})::int  AS succeeded,
+            count(a.id) FILTER (WHERE a.status = ${sqlStatus("failed")})::int     AS failed,
             coalesce(sum(a.attempts), 0)::int                       AS attempts
      FROM apply_runs r
      LEFT JOIN applications a ON a.run_id = r.id
@@ -123,10 +122,7 @@ export function applyRunsRouter(db: Db, queue: ApplyQueue): Router {
   const router = Router();
 
   router.post("/users/:id/apply-runs", async (req, res) => {
-    if (!(await userExists(db, req.params.id))) {
-      res.status(404).json({ error: "user not found" });
-      return;
-    }
+    if (!(await requireUser(db, req.params.id, res))) return;
     res.status(201).json(await startApplyRun(db, queue, req.params.id));
   });
 

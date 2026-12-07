@@ -31,11 +31,11 @@ def store_jobs(conn: psycopg.Connection, jobs: List[Job]) -> None:
                     job.posted_at_estimated,
                     job.normalized_title,
                     job.seniority,
-                    job.city,
-                    job.country,
-                    job.is_remote,
-                    job.lat,
-                    job.lon,
+                    job.location.city,
+                    job.location.country,
+                    job.location.is_remote,
+                    job.location.lat,
+                    job.location.lon,
                     job.merged_source_ids,
                 )
                 for job in jobs

@@ -4,7 +4,15 @@ checked against fixtures/normalization-cases.json, so change them together."""
 from __future__ import annotations
 
 import re
-from typing import Optional, Tuple
+from typing import Literal, NamedTuple, Optional
+
+Seniority = Literal["junior", "mid", "senior", "lead", "principal"]
+
+
+class NormalizedTitle(NamedTuple):
+    normalized_title: str
+    seniority: Optional[Seniority]
+
 
 _NOISE = [
     re.compile(r"\((?:[a-z]\s*/\s*)+[a-z]\)"),
@@ -32,7 +40,7 @@ _EDGE_PUNCTUATION = re.compile(r"^[\s\-–—|,:]+|[\s\-–—|,:]+$")
 _WHITESPACE = re.compile(r"\s+")
 
 
-def normalize_title(raw: str) -> Tuple[str, Optional[str]]:
+def normalize_title(raw: str) -> NormalizedTitle:
     title = raw.lower()
     for pattern in _NOISE:
         title = pattern.sub(" ", title)
@@ -43,7 +51,7 @@ def normalize_title(raw: str) -> Tuple[str, Optional[str]]:
         for match in [pattern.search(title)]
         if match
     ]
-    seniority = min(found)[1] if found else None
+    seniority: Optional[Seniority] = min(found)[1] if found else None
     for pattern, _ in _SENIORITY:
         title = pattern.sub(" ", title)
 
@@ -52,4 +60,4 @@ def normalize_title(raw: str) -> Tuple[str, Optional[str]]:
 
     title = _WHITESPACE.sub(" ", title)
     title = _EDGE_PUNCTUATION.sub("", title)
-    return title, seniority
+    return NormalizedTitle(title, seniority)

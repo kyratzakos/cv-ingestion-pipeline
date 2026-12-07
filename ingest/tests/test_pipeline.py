@@ -1,6 +1,6 @@
 from datetime import date
 
-from ingest.pipeline import process
+from ingest.pipeline import process_records
 
 
 def record(**overrides):
@@ -17,7 +17,7 @@ def record(**overrides):
 
 
 def test_valid_record_becomes_a_job_with_raw_fields():
-    result = process([record()])
+    result = process_records([record()])
 
     assert result.rejects == []
     assert len(result.jobs) == 1
@@ -32,13 +32,13 @@ def test_valid_record_becomes_a_job_with_raw_fields():
 
 def test_object_location_is_kept_raw():
     loc = {"city": "Athens", "country": "GR", "lat": 37.98, "lon": 23.72}
-    result = process([record(location=loc)])
+    result = process_records([record(location=loc)])
 
     assert result.jobs[0].location_raw == loc
 
 
 def test_records_without_string_title_or_company_are_rejected():
-    result = process([
+    result = process_records([
         record(id="no-title", title=None),
         record(id="no-company", company=None),
         record(id="ok"),
@@ -52,7 +52,7 @@ def test_records_without_string_title_or_company_are_rejected():
 
 
 def test_blank_title_or_company_is_rejected():
-    result = process([
+    result = process_records([
         record(id="blank-title", title="   "),
         record(id="blank-company", company=""),
     ])

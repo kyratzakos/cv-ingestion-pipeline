@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 from datetime import date
 from typing import Any, Iterable, Optional
 
@@ -13,24 +12,26 @@ from ingest.validate import require_text
 
 
 def to_job(raw: dict, reference_date: date) -> Job:
+    source_id = raw.get("id")
+    location_raw = raw.get("location")
     posted_at, posted_at_estimated = parse_posted_at(raw.get("posted_at"), reference_date)
     title = require_text(raw, "title")
-    normalized_title, seniority = normalize_title(title)
+    normalized = normalize_title(title)
     return Job(
-        source_id=raw.get("id"),
+        source_id=source_id,
         title=title,
         company=require_text(raw, "company"),
-        location_raw=raw.get("location"),
+        location_raw=location_raw,
         posted_at=posted_at,
         url=raw.get("url"),
+        location=normalize_location(location_raw, title, source_id),
         posted_at_estimated=posted_at_estimated,
-        normalized_title=normalized_title,
-        seniority=seniority,
-        **asdict(normalize_location(raw.get("location"), raw.get("title"), raw.get("id"))),
+        normalized_title=normalized.normalized_title,
+        seniority=normalized.seniority,
     )
 
 
-def process(records: Iterable[Any], reference_date: Optional[date] = None) -> IngestResult:
+def process_records(records: Iterable[Any], reference_date: Optional[date] = None) -> IngestResult:
     reference_date = reference_date or date.today()
     result = IngestResult()
     for raw in records:
