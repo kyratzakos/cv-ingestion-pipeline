@@ -145,7 +145,7 @@ Observed end to end: one user had 1,145 applications queued. A second user enque
 
 The implementation of the above repo was built with Claude Code (Opus 5.5 on High and Medium): stress-testing the plan, breaking it into tickets, parallel implementer agents writing code and tests ticket by ticket (test-first). 
 
-I chose the design decisions above, reviewed every ticket and committed each one manually.
+I made design decisions, reviewed every ticket and committed each one manually.
 
 ### Skills
 
