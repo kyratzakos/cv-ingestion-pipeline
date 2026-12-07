@@ -25,7 +25,7 @@ const reconciler = startStrandedReconciler({
   queue,
   intervalMs: reconcileIntervalMs,
   graceMs: reconcileGraceMs,
-  onRecovered: (count) => console.log(`reconciler re-enqueued ${count} stranded application(s)`),
+  onRecovered: (count) => console.log(`reconciler recovered ${count} stranded application(s)`),
 });
 
 worker.on("failed", (job, err) => {

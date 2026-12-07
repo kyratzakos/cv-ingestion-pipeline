@@ -2,7 +2,7 @@ import { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Worker } from "bullmq";
-import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, LAST_KEY, VCLOCK_KEY, createApplyQueue, type ApplicationJobData } from "../src/apply-queue.js";
+import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, LAST_KEY, VCLOCK_KEY, applicationJobId, createApplyQueue, type ApplicationJobData } from "../src/apply-queue.js";
 import { processApplication, startApplyWorker, type Simulate } from "../src/apply-worker-core.js";
 import { createApp } from "../src/app.js";
 import { startStrandedReconciler } from "../src/stranded-reconciler.js";
@@ -196,6 +196,76 @@ describe("applications stranded as queued", () => {
     const run = await waitForRun(retried.body.run_id, (r) => r.done);
     expect(run.counts.succeeded).toBe(3);
     await broken.close();
+  });
+});
+
+describe("applications stuck in processing", () => {
+  async function stickInProcessing() {
+    const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
+    await applyQueue.obliterate({ force: true });
+    await pool.query("UPDATE applications SET status = 'processing', claim = claim + 1");
+    return body.run_id as number;
+  }
+
+  it("are marked failed when their BullMQ job ended without recording an outcome, so the next run retries them", async () => {
+    const runId = await stickInProcessing();
+    const { rows } = await pool.query<{ id: string; generation: number }>("SELECT id, generation FROM applications");
+    for (const row of rows) {
+      await applyQueue.add("apply", { applicationId: Number(row.id), generation: row.generation, userId: "alice" }, {
+        jobId: applicationJobId({ applicationId: Number(row.id), generation: row.generation }),
+        attempts: 1,
+      });
+    }
+    const broken = new Worker<ApplicationJobData>(
+      APPLY_QUEUE_NAME,
+      async () => {
+        throw new Error("postgres down");
+      },
+      { connection: redis },
+    );
+    const deadline = Date.now() + 10_000;
+    while ((await applyQueue.getFailedCount()) < rows.length) {
+      if (Date.now() > deadline) throw new Error("jobs did not fail");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await broken.close();
+    expect((await getRun(runId)).counts.processing).toBe(3);
+
+    runReconciler({ graceMs: 0 });
+    const run = await waitForRun(runId, (r) => r.done);
+    expect(run.counts).toEqual({ queued: 0, processing: 0, succeeded: 0, failed: 3 });
+
+    runWorker(async () => {});
+    const retried = await request(app).post("/users/alice/apply-runs").expect(201);
+    expect(retried.body).toMatchObject({ enqueued: 3, skipped: 0 });
+    expect((await waitForRun(retried.body.run_id, (r) => r.done)).counts.succeeded).toBe(3);
+  });
+
+  it("are re-enqueued when their BullMQ job is gone", async () => {
+    const runId = await stickInProcessing();
+
+    runWorker(async () => {});
+    runReconciler({ graceMs: 0 });
+
+    const run = await waitForRun(runId, (r) => r.done);
+    expect(run.counts).toEqual({ queued: 0, processing: 0, succeeded: 3, failed: 0 });
+  });
+
+  it("are left alone while their BullMQ job is still running", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    runWorker(() => gate);
+    const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
+    await waitForRun(body.run_id, (r) => r.counts.processing === 3);
+
+    runReconciler({ graceMs: 0 });
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await getRun(body.run_id)).counts.processing).toBe(3);
+
+    release();
+    const run = await waitForRun(body.run_id, (r) => r.done);
+    expect(run.counts).toEqual({ queued: 0, processing: 0, succeeded: 3, failed: 0 });
+    expect(run.attempts).toBe(3);
   });
 });
 
