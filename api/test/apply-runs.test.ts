@@ -222,6 +222,64 @@ describe("failures outside the processor", () => {
   });
 });
 
+describe("the same job delivered twice at once", () => {
+  function deferred() {
+    let settle!: (fail: boolean) => void;
+    const done = new Promise<void>((resolve, reject) => {
+      settle = (fail) => (fail ? reject(new Error("simulated application failure")) : resolve());
+    });
+    return { done, succeed: () => settle(false), fail: () => settle(true) };
+  }
+
+  async function overlap() {
+    await request(app).post("/users/alice/apply-runs").expect(201);
+    await applyQueue.obliterate({ force: true });
+    const { rows } = await pool.query<{ id: string; generation: number; user_id: string }>(
+      "SELECT id, generation, user_id FROM applications ORDER BY id LIMIT 1",
+    );
+    const data: ApplicationJobData = { applicationId: Number(rows[0].id), generation: rows[0].generation, userId: rows[0].user_id };
+    const first = deferred();
+    const second = deferred();
+    const attempt = { number: 1, max: APPLY_ATTEMPTS };
+    const a = processApplication(pool, data, attempt, () => first.done);
+    await new Promise((r) => setTimeout(r, 50));
+    const b = processApplication(pool, data, attempt, () => second.done);
+    await new Promise((r) => setTimeout(r, 50));
+    const status = async () =>
+      (await pool.query<{ status: string }>("SELECT status FROM applications WHERE id = $1", [data.applicationId])).rows[0].status;
+    return { first, second, a, b, status };
+  }
+
+  it("keeps succeeded when the later execution fails afterwards", async () => {
+    const { first, second, a, b, status } = await overlap();
+    first.succeed();
+    await a;
+    second.fail();
+    await expect(b).resolves.toBeUndefined();
+    expect(await status()).toBe("succeeded");
+  });
+
+  it("keeps succeeded when the earlier execution succeeds after the later one failed", async () => {
+    const { first, second, a, b, status } = await overlap();
+    second.fail();
+    await expect(b).rejects.toThrow("simulated application failure");
+    expect(await status()).toBe("queued");
+    first.succeed();
+    await a;
+    expect(await status()).toBe("succeeded");
+  });
+
+  it("ignores a failure from an execution whose claim was taken over", async () => {
+    const { first, second, a, b, status } = await overlap();
+    first.fail();
+    await expect(a).resolves.toBeUndefined();
+    expect(await status()).toBe("processing");
+    second.succeed();
+    await b;
+    expect(await status()).toBe("succeeded");
+  });
+});
+
 describe("GET /users/:id/apply-runs/:runId", () => {
   it("returns 404 for an unknown run or another user's run", async () => {
     const { body } = await request(app).post("/users/alice/apply-runs").expect(201);

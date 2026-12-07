@@ -71,6 +71,7 @@ CREATE TABLE applications (
     run_id     BIGINT NOT NULL REFERENCES apply_runs (id) ON DELETE CASCADE,
     status     TEXT NOT NULL CHECK (status IN ('queued', 'processing', 'succeeded', 'failed')),
     attempts   INT NOT NULL DEFAULT 0,
+    claim      INT NOT NULL DEFAULT 0,
     generation INT NOT NULL DEFAULT 1,
     last_error TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),

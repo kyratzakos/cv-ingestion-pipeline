@@ -10,6 +10,7 @@ BullMQ job ids are deterministic per `(application, generation)` (`app-<applicat
 ## Consequences
 
 - Every worker write to an application row is guarded on `id` **and** `generation`, so a stale job from an earlier generation can never overwrite a newer attempt.
+- BullMQ can deliver the same job twice at once (a lost lock triggers a stalled re-delivery). Each claim therefore bumps a `claim` counter on the row. A failure or retry write applies only while the row is still `processing` under that execution's claim. A `succeeded` write applies whenever the row is still `queued` or `processing`, because the application has already been submitted by then. So a stale execution can never overwrite `succeeded` and cause a second apply.
 - Rows whose enqueue throws are marked `failed`, so the next run picks them up.
 - BullMQ can fail a job without the processor finishing it: a job that stalled past `maxStalledCount` is failed on its next pickup without running. The worker's `failed` event handler therefore also marks the row `failed` once the job is finally failed. When the processor already did it, this is a no-op.
 - BullMQ requires `maxRetriesPerRequest: null` on every Redis connection it uses. The shared `createRedis` sets it.
