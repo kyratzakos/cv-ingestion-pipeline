@@ -1,0 +1,15 @@
+# Apply-run idempotency is enforced in Postgres, with a generation per re-enqueue
+
+An application is unique per `(user_id, job_id)`. Starting an apply-run is **one SQL statement** that creates the run and upserts the user's current matches. Because concurrent runs for the same user then serialise on the `applications` rows:
+
+- a pair that is `queued`, `processing` or `succeeded` is skipped;
+- a `failed` pair is moved to the new run with `generation + 1` and enqueued again.
+
+BullMQ job ids are deterministic per `(application, generation)` (`app-<applicationId>-g<generation>`; BullMQ forbids `:` in ids). A re-enqueued failure therefore never collides with the earlier failed job that Redis still retains.
+
+## Consequences
+
+- Every worker write to an application row is guarded on `id` **and** `generation`, so a stale job from an earlier generation can never overwrite a newer attempt.
+- Rows whose enqueue throws are marked `failed`, so the next run picks them up.
+- BullMQ can fail a job without the processor finishing it: a job that stalled past `maxStalledCount` is failed on its next pickup without running. The worker's `failed` event handler therefore also marks the row `failed` once the job is finally failed. When the processor already did it, this is a no-op.
+- BullMQ requires `maxRetriesPerRequest: null` on every Redis connection it uses. The shared `createRedis` sets it.
