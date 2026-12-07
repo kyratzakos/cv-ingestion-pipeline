@@ -1,0 +1,74 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: jobs
+    volumes:
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/001-schema.sql:ro
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d jobs"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  ingest:
+    build: ./ingest
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/jobs
+      JOBS_FILE: /data/jobs.json
+      INGEST_REFERENCE_DATE: ${INGEST_REFERENCE_DATE:-2026-11-03}
+    volumes:
+      - ./jobs.json:/data/jobs.json:ro
+      - ./fixtures:/app/fixtures:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build: ./api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/jobs
+      REDIS_URL: redis://redis:6379
+      PORT: 3000
+    ports:
+      - "${API_PORT:-3000}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ingest:
+        condition: service_completed_successfully
+
+  apply-worker:
+    build: ./api
+    restart: unless-stopped
+    command: ["node", "dist/apply-worker.js"]
+    environment:
+      DATABASE_URL: postgresql://app:app@postgres:5432/jobs
+      REDIS_URL: redis://redis:6379
+      APPLY_CONCURRENCY: ${APPLY_CONCURRENCY:-5}
+      APPLY_RECONCILE_INTERVAL_MS: ${APPLY_RECONCILE_INTERVAL_MS:-30000}
+      APPLY_RECONCILE_GRACE_MS: ${APPLY_RECONCILE_GRACE_MS:-60000}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ingest:
+        condition: service_completed_successfully

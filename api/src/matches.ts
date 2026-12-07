@@ -1,0 +1,69 @@
+import { Router } from "express";
+import type { Db } from "./db.js";
+import { requireUser } from "./users.js";
+import { paginationSchema, parseOr400 } from "./validation.js";
+
+export interface MatchItem {
+  id: number;
+  source_id: string;
+  title: string;
+  company: string;
+  location: unknown;
+  posted_at: string | null;
+  url: string | null;
+  city: string | null;
+  is_remote: boolean;
+}
+
+export interface MatchPage {
+  items: MatchItem[];
+  page: number;
+  limit: number;
+  total: number;
+}
+
+const WITHIN_RADIUS = `(p.radius_km IS NOT NULL AND j.lat IS NOT NULL
+    AND haversine_km(origin.lat, origin.lon, j.lat, j.lon) <= p.radius_km)`;
+
+const MATCH_CONDITIONS = [
+  `(cardinality(p.normalized_titles) = 0 OR j.normalized_title = ANY(p.normalized_titles))`,
+  `(cardinality(p.companies) = 0
+    OR lower(btrim(j.company)) IN (SELECT lower(btrim(c)) FROM unnest(p.companies) c))`,
+  `(p.seniority IS NULL OR j.seniority = p.seniority)`,
+  `(p.location IS NULL OR j.is_remote OR lower(j.city) = lower(p.location) OR ${WITHIN_RADIUS})`,
+];
+
+export const MATCH_FROM_WHERE = `
+  FROM jobs j
+  JOIN preferences p ON p.user_id = $1
+  LEFT JOIN cities origin ON lower(origin.name) = lower(p.location)
+  WHERE ${MATCH_CONDITIONS.join("\n    AND ")}`;
+
+export async function findMatches(db: Db, userId: string, page: number, limit: number): Promise<MatchPage> {
+  const [count, rows] = await Promise.all([
+    db.query<{ total: string }>(`SELECT count(*) AS total ${MATCH_FROM_WHERE}`, [userId]),
+    db.query<MatchItem>(
+      `SELECT j.id::int AS id, j.source_id, j.title, j.company, j.location_raw AS location,
+              to_char(j.posted_at, 'YYYY-MM-DD') AS posted_at, j.url,
+              j.city, j.is_remote
+       ${MATCH_FROM_WHERE}
+       ORDER BY j.posted_at DESC NULLS LAST, j.id DESC
+       LIMIT $2 OFFSET $3`,
+      [userId, limit, (page - 1) * limit],
+    ),
+  ]);
+  return { items: rows.rows, page, limit, total: Number(count.rows[0].total) };
+}
+
+export function matchesRouter(db: Db): Router {
+  const router = Router();
+
+  router.get("/users/:id/matches", async (req, res) => {
+    const pagination = parseOr400(paginationSchema, req.query, res);
+    if (!pagination) return;
+    if (!(await requireUser(db, req.params.id, res))) return;
+    res.json(await findMatches(db, req.params.id, pagination.page, pagination.limit));
+  });
+
+  return router;
+}
