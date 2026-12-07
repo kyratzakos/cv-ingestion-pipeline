@@ -37,15 +37,30 @@ export const MAX_PRIORITY = 2_097_152;
 export const VCLOCK_KEY = `${APPLY_QUEUE_NAME}:vclock`;
 export const LAST_KEY = `${APPLY_QUEUE_NAME}:last`;
 
+export const PENDING_KEY = `${APPLY_QUEUE_NAME}:pending`;
+export const PENDING_TTL_MS = 30_000;
+
 const RESERVE_SCRIPT = `
   local busy = redis.call('LLEN', KEYS[3]) + redis.call('LLEN', KEYS[4]) + redis.call('ZCARD', KEYS[5])
-             + redis.call('LLEN', KEYS[6]) + redis.call('ZCARD', KEYS[7])
+             + redis.call('LLEN', KEYS[6]) + redis.call('ZCARD', KEYS[7]) + tonumber(redis.call('GET', KEYS[8]) or '0')
   if busy == 0 then redis.call('DEL', KEYS[1], KEYS[2]) end
   local clock = tonumber(redis.call('GET', KEYS[1]) or '0')
-  local last = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
-  local start = math.max(clock, last)
-  redis.call('HSET', KEYS[2], ARGV[1], math.min(start + tonumber(ARGV[2]), tonumber(ARGV[3])))
-  return start`;
+  local max = tonumber(ARGV[1])
+  local starts = {}
+  local total = 0
+  for i = 3, #ARGV, 2 do
+    local count = tonumber(ARGV[i + 1])
+    local start = math.max(clock, tonumber(redis.call('HGET', KEYS[2], ARGV[i]) or '0'))
+    redis.call('HSET', KEYS[2], ARGV[i], math.min(start + count, max))
+    starts[#starts + 1] = start
+    total = total + count
+  end
+  redis.call('INCRBY', KEYS[8], total)
+  redis.call('PEXPIRE', KEYS[8], ARGV[2])
+  return starts`;
+
+const RELEASE_SCRIPT = `
+  if redis.call('DECRBY', KEYS[1], ARGV[1]) <= 0 then redis.call('DEL', KEYS[1]) end`;
 
 const ADVANCE_SCRIPT = `
   local p = tonumber(ARGV[1])
@@ -67,19 +82,38 @@ export async function enqueueApplications(queue: ApplyQueue, applications: Appli
   if (applications.length === 0) return;
   const redis = (await queue.client) as unknown as RedisLike;
   const k = queue.keys;
+  const byUser = [...groupByUser(applications)];
+
+  const starts = (await redis.eval(
+    RESERVE_SCRIPT,
+    8,
+    VCLOCK_KEY,
+    LAST_KEY,
+    k.wait,
+    k.paused,
+    k.prioritized,
+    k.active,
+    k.delayed,
+    PENDING_KEY,
+    MAX_PRIORITY,
+    PENDING_TTL_MS,
+    ...byUser.flatMap(([userId, userApps]) => [userId, userApps.length]),
+  )) as number[];
 
   const jobs: { name: string; data: ApplicationJobData; opts: { jobId: string; priority: number } }[] = [];
-  for (const [userId, userApps] of groupByUser(applications)) {
-    const start = Number(
-      await redis.eval(RESERVE_SCRIPT, 7, VCLOCK_KEY, LAST_KEY, k.wait, k.paused, k.prioritized, k.active, k.delayed, userId, userApps.length, MAX_PRIORITY),
-    );
+  byUser.forEach(([, userApps], u) => {
+    const start = Number(starts[u]);
     if (start + userApps.length > MAX_PRIORITY) {
       console.warn(`apply queue: priorities clamped at ${MAX_PRIORITY}; the virtual clock only resets when the queue drains`);
     }
     userApps.forEach((data, i) =>
       jobs.push({ name: "apply", data, opts: { jobId: applicationJobId(data), priority: Math.min(start + i + 1, MAX_PRIORITY) } }),
     );
-  }
+  });
 
-  await queue.addBulk(jobs);
+  try {
+    await queue.addBulk(jobs);
+  } finally {
+    await redis.eval(RELEASE_SCRIPT, 1, PENDING_KEY, applications.length);
+  }
 }

@@ -14,4 +14,5 @@ A user with 500 queued applications must not block a user with 5. We use start-t
 ## Consequences
 
 - Ordering is fair to within the worker concurrency (`APPLY_CONCURRENCY`), not strictly round-robin per job.
+- The reset must not fire between a reservation and the `addBulk` that adds its jobs, or it wipes `last` for users just reserved. So one script call reserves every user in an enqueue, and `applications:pending` (incremented on reserve, decremented after `addBulk`, with a TTL in case the process dies in between) counts as busy.
 - BullMQ caps priority at 2^21. Both keys reset when the queue is completely empty; until then priorities clamp at the cap. A long-lived deployment would need periodic rebasing.

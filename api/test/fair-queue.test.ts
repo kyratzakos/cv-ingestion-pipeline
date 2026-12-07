@@ -6,6 +6,7 @@ import {
   createApplyQueue,
   enqueueApplications,
   LAST_KEY,
+  PENDING_KEY,
   VCLOCK_KEY,
   type ApplicationJobData,
 } from "../src/apply-queue.js";
@@ -21,7 +22,7 @@ const app = createApp({ pool, applyQueue: queue });
 beforeEach(async () => {
   await resetDb(pool);
   await queue.obliterate({ force: true });
-  await redis.del(VCLOCK_KEY, LAST_KEY);
+  await redis.del(VCLOCK_KEY, LAST_KEY, PENDING_KEY);
 });
 
 let worker: { close(): Promise<void> } | undefined;
@@ -131,6 +132,51 @@ describe("virtual clock", () => {
 
     expect(aliceAttempts).toBe(2);
     expect(completed.indexOf("alice")).toBeLessThan(5);
+  });
+});
+
+describe("virtual clock reset on an idle queue", () => {
+  it("keeps every user's reservation when one batch spans several users", async () => {
+    await enqueueApplications(queue, [...apps("alice", 1, 2), ...apps("bob", 100, 2)]);
+    await enqueueApplications(queue, apps("alice", 10, 2));
+
+    expect(await priorities("alice")).toEqual([1, 2, 3, 4]);
+    expect(await priorities("bob")).toEqual([1, 2]);
+    expect(await redis.get(PENDING_KEY)).toBeNull();
+  });
+
+  it("does not reset while another enqueue has reserved but not yet added its jobs", async () => {
+    const slow = createApplyQueue(redis);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const addBulk = slow.addBulk.bind(slow);
+    slow.addBulk = async (jobs) => {
+      await gate;
+      return addBulk(jobs);
+    };
+
+    const alice = enqueueApplications(slow, apps("alice", 1, 2));
+    await until(() => redis.get(PENDING_KEY), (v) => v === "2");
+    await enqueueApplications(queue, apps("bob", 100, 2));
+    release();
+    await alice;
+    await enqueueApplications(queue, apps("alice", 10, 2));
+
+    expect(await priorities("alice")).toEqual([1, 2, 3, 4]);
+    expect(await priorities("bob")).toEqual([1, 2]);
+    expect(await redis.get(PENDING_KEY)).toBeNull();
+    await slow.close();
+  });
+
+  it("releases the reservation when adding the jobs fails", async () => {
+    const broken = createApplyQueue(redis);
+    broken.addBulk = async () => {
+      throw new Error("redis down");
+    };
+
+    await expect(enqueueApplications(broken, apps("alice", 1, 2))).rejects.toThrow("redis down");
+    expect(await redis.get(PENDING_KEY)).toBeNull();
+    await broken.close();
   });
 });
 

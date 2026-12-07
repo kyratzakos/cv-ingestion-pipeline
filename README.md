@@ -63,7 +63,7 @@ cd api && npm ci && npm test
 npx tsc --noEmit   # typecheck
 ```
 
-There are 112 pytest and 81 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
+There are 112 pytest and 84 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
 
 ## Design decisions
 
@@ -117,7 +117,7 @@ Fair queueing is start-time fair queuing on plain BullMQ priorities (lower runs 
 - `applications:last` is a hash holding the last priority handed to each user.
 - On enqueue, one Lua script computes `start = max(vclock, last[user])`, gives the batch priorities `start+1 … start+n` and sets `last[user] = start+n`, atomically.
 
-A newcomer therefore slots in at the current clock instead of at 1, and a user's next batch continues after their own previous one. If user A has 500 queued and 20 have started, user B's 5 get priorities 21–25 and run next. If A has 10 left at 491–500 when B enqueues 500, B gets 491–990, so the two take turns and A's last 10 finish within about 20 jobs. Retries keep their original priority (BullMQ's default), so a retry does not lose its turn. When the queue is empty (nothing waiting, prioritized, active or delayed) the script resets the clock and the per-user hash before assigning. This needs no BullMQ Pro groups.
+A newcomer therefore slots in at the current clock instead of at 1, and a user's next batch continues after their own previous one. If user A has 500 queued and 20 have started, user B's 5 get priorities 21–25 and run next. If A has 10 left at 491–500 when B enqueues 500, B gets 491–990, so the two take turns and A's last 10 finish within about 20 jobs. Retries keep their original priority (BullMQ's default), so a retry does not lose its turn. When the queue is empty (nothing waiting, prioritized, active or delayed, and no reservation still being added) the script resets the clock and the per-user hash before assigning. All users in one enqueue are reserved in a single script call. A short-lived `applications:pending` counter covers jobs that are reserved but not yet added, so neither a multi-user batch (the reconciler) nor two concurrent apply-runs can reset the clock under each other. This needs no BullMQ Pro groups.
 
 Observed end to end: one user had 1,145 applications queued. A second user enqueued 3 a few seconds later, and their run finished while the first user still had 1,111 queued. Tests (`api/test/fair-queue.test.ts`) check both directions against a real worker: 5 jobs arriving behind a 500-job backlog, and an older user's last 10 jobs when another user then enqueues 500.
 
