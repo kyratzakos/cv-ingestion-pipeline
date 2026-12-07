@@ -62,3 +62,49 @@ def test_blank_title_or_company_is_rejected():
         ("blank-company", "missing company"),
         ("blank-title", "missing title"),
     ]
+
+
+def test_records_without_a_string_id_are_rejected_and_the_rest_are_kept():
+    missing = record(title="Data Engineer")
+    del missing["id"]
+    result = process_records([
+        missing,
+        record(id=None, title="Product Manager"),
+        record(id="   ", title="QA Engineer"),
+        record(id=42, title="Designer"),
+        record(id="ok"),
+    ])
+
+    assert [j.source_id for j in result.jobs] == ["ok"]
+    assert [r.reason for r in result.rejects] == ["missing id"] * 4
+
+
+def test_out_of_range_relative_dates_are_rejected_and_the_rest_are_kept():
+    result = process_records([
+        record(id="days", posted_at="1000000 days ago"),
+        record(id="weeks", posted_at="999999 weeks ago"),
+        record(id="months", posted_at="30000 months ago"),
+        record(id="ok"),
+    ])
+
+    assert [j.source_id for j in result.jobs] == ["ok"]
+    assert sorted((r.source_id, r.reason) for r in result.rejects) == [
+        ("days", "invalid posted_at: 1000000 days ago"),
+        ("months", "invalid posted_at: 30000 months ago"),
+        ("weeks", "invalid posted_at: 999999 weeks ago"),
+    ]
+
+
+def test_malformed_or_non_string_urls_are_rejected_and_the_rest_are_kept():
+    result = process_records([
+        record(id="broken", url="https://[broken"),
+        record(id="number", url=7),
+        record(id="no-url", url=None, title="Data Engineer"),
+        record(id="ok"),
+    ])
+
+    assert sorted(j.source_id for j in result.jobs) == ["no-url", "ok"]
+    assert sorted((r.source_id, r.reason) for r in result.rejects) == [
+        ("broken", "invalid url: https://[broken"),
+        ("number", "invalid url"),
+    ]

@@ -54,7 +54,10 @@ def parse_posted_at(value: Any, reference_date: date) -> Tuple[date, bool]:
     if not isinstance(value, str):
         raise Rejected(f"unrecognized posted_at: {value}")
     text = " ".join(value.split()).lower()
-    resolved = _resolve_relative(text, reference_date)
+    try:
+        resolved = _resolve_relative(text, reference_date)
+    except (OverflowError, ValueError):
+        raise Rejected(f"invalid posted_at: {value.strip()}") from None
     if resolved is not None:
         return resolved, True
     if not _ISO_DATE.match(text):

@@ -63,13 +63,13 @@ cd api && npm ci && npm test
 npx tsc --noEmit   # typecheck
 ```
 
-There are 109 pytest and 73 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
+There are 112 pytest and 81 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
 
 ## Design decisions
 
 ### Broken records
 
-A record is rejected (logged with its reason and stored in `rejected_jobs` together with the raw JSON) when it is not an object, when `title` or `company` is missing or blank, when `posted_at` is missing, unparseable or an impossible date, or when no usable location can be found (see below). `posted_at` is checked first, so a record with several faults is reported under its date problem. Rejects are deduplicated on the raw record plus reason, so re-running ingest does not duplicate them. On the provided dataset, 141 of 5,000 records are rejected.
+A record is rejected (logged with its reason and stored in `rejected_jobs` together with the raw JSON) when it is not an object, when `id`, `title` or `company` is missing, blank or not a string, when `posted_at` is missing, unparseable, an impossible date or a relative date too far back to represent (`"1000000 days ago"`), when `url` is not a string or cannot be parsed, or when no usable location can be found (see below). `id` is checked first, then `posted_at`, so a record with several faults is reported under the first of those. A bad value in one record never stops the run: it only rejects that record. Rejects are deduplicated on the raw record plus reason, so re-running ingest does not duplicate them. On the provided dataset, 141 of 5,000 records are rejected.
 
 ### Relative dates
 
