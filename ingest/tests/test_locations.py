@@ -58,6 +58,11 @@ def test_remote_with_city_keeps_the_city_and_is_remote():
         "Backend Engineer – Remote",
         "Backend Engineer (100% remote)",
         "Backend Engineer (100% REMOTE)",
+        "Lead Mobile Developer - Remote (m/f/d)",
+        "Backend Engineer – Remote (f/m/x)",
+        "Backend Engineer | Remote !!!",
+        "Backend Engineer - Remote URGENT",
+        "Backend Engineer - Remote [Berlin]",
     ],
 )
 def test_title_remote_markers_make_the_job_remote(title):
@@ -68,7 +73,12 @@ def test_title_remote_markers_make_the_job_remote(title):
 
 @pytest.mark.parametrize(
     "title",
-    ["Backend Engineer | Hybrid", "Backend Engineer - URGENT", "Remote Sensing Engineer"],
+    [
+        "Backend Engineer | Hybrid",
+        "Backend Engineer - URGENT",
+        "Remote Sensing Engineer",
+        "Backend Engineer - Remote Sensing (m/f/d)",
+    ],
 )
 def test_titles_without_a_remote_marker_stay_on_site(title):
     assert only_job(title=title, location="Berlin").is_remote is False

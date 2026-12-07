@@ -28,7 +28,7 @@ All variables are optional. See `.env.example`.
 | Variable | Default | Purpose |
 |---|---|---|
 | `API_PORT`, `POSTGRES_PORT`, `REDIS_PORT` | 3000, 5432, 6379 | Host ports, if the defaults are taken |
-| `INGEST_REFERENCE_DATE` | day of the run | `YYYY-MM-DD` date that relative dates ("3 days ago") are resolved against. Set it for reproducible ingests. An invalid value aborts ingest. |
+| `INGEST_REFERENCE_DATE` | 2026-11-03 | `YYYY-MM-DD` date that relative dates ("3 days ago") are resolved against. Keep it fixed: re-runs are only idempotent against the same reference date. An invalid value aborts ingest. |
 | `APPLY_CONCURRENCY` | 5 | Applications the apply-worker processes in parallel |
 
 ### Example calls
@@ -71,7 +71,9 @@ A record is rejected (logged with its reason and stored in `rejected_jobs` toget
 
 ### Relative dates
 
-`today`, `yesterday`, `N days/weeks/months ago`, `a week/month ago` and `last week/month` are resolved against `INGEST_REFERENCE_DATE`, or the day of the run. These rows get `posted_at_estimated = true`, so callers can tell a real date from an estimate. A relative date only makes sense against when the data was exported; we don't know that, so the reference date is a setting rather than hidden in the code.
+`today`, `yesterday`, `N days/weeks/months ago`, `a week/month ago` and `last week/month` are resolved against `INGEST_REFERENCE_DATE` (compose default `2026-11-03`, the day after the newest real date in `jobs.json`; the day of the run if unset outside compose). These rows get `posted_at_estimated = true`, so callers can tell a real date from an estimate. A relative date only makes sense against when the data was exported; we don't know that, so the reference date is a setting rather than hidden in the code.
+
+Re-running ingest is idempotent only while the reference date stays fixed. On a different reference date, relative dates shift, postings can land in different 7-day dedup windows, and a posting merged away in the first run can survive the second and be inserted as a duplicate (inserts are `ON CONFLICT (source_id) DO NOTHING`, so the earlier survivor is not updated either). That is why compose pins a default.
 
 ### Locations
 
@@ -103,17 +105,23 @@ Results are ordered by `posted_at` newest first, paginated with `page`/`limit` a
 
 `POST /users/:id/apply-runs` runs one SQL statement that creates an `apply_runs` row and upserts an `applications` row per current match, unique on `(user_id, job_id)`. Pairs that are already queued, processing or succeeded are skipped, so calling it twice never applies twice, even concurrently. Pairs that previously failed are moved to the new run and re-enqueued with an incremented `generation`. The BullMQ job id is `app-<applicationId>-g<generation>`, so BullMQ itself also refuses duplicates, and a stale job from an earlier generation can't overwrite a newer one.
 
-The worker simulates each application with a 200–800 ms delay and a 10% failure rate. Failures retry up to 3 attempts with exponential backoff (1 s, 2 s). After the last attempt the application is marked `failed` and a later run picks it up. If enqueueing to Redis fails, the run's rows are marked failed for the same reason.
+The worker simulates each application with a 200–800 ms delay and a 10% failure rate. Failures retry up to 3 attempts with exponential backoff (1 s, 2 s). After the last attempt the application is marked `failed` and a later run picks it up. This also happens when BullMQ fails a job without the processor finishing it (a job that stalled past `maxStalledCount` because its worker died): the worker's `failed` handler marks the row `failed`, and is a no-op when the processor already did. If enqueueing to Redis fails, the run's rows are marked failed for the same reason. If the API dies between committing the rows and enqueueing them, the rows stay `queued` with no BullMQ job behind them; the user's next apply-run finds such rows (`queue.getJob` is null) and enqueues them again.
 
 ### Fair queueing
 
-Fair queueing uses plain BullMQ priorities. Each application is enqueued with `priority` set to its position in that user's outstanding backlog (1st job gets 1, 500th gets 500). The backlog is a per-user Redis set of job ids. It grows atomically on enqueue (a Lua script) and shrinks when an application finally succeeds or exhausts its retries; retries keep their slot. BullMQ serves lower priority numbers first. A user who enqueues 5 jobs gets slots 1–5 and goes ahead of most of a 500-job backlog instead of waiting behind it. This needs no BullMQ Pro groups. We use a set rather than an INCR/DECR counter so that removing the same job twice is harmless.
+Fair queueing is start-time fair queuing on plain BullMQ priorities (lower runs first), driven by a virtual clock:
 
-Observed end to end: one user had 1,145 applications queued. A second user enqueued 3 a few seconds later, and their run finished while the first user still had 1,111 queued. A test (`api/test/fair-queue.test.ts`) checks the 500-vs-5 case against a real worker.
+- `applications:vclock` is the priority of the most recently started job. When the worker starts a job it raises the clock to that job's priority (`max(vclock, priority)`, one Lua call).
+- `applications:last` is a hash holding the last priority handed to each user.
+- On enqueue, one Lua script computes `start = max(vclock, last[user])`, gives the batch priorities `start+1 … start+n` and sets `last[user] = start+n`, atomically.
+
+A newcomer therefore slots in at the current clock instead of at 1, and a user's next batch continues after their own previous one. If user A has 500 queued and 20 have started, user B's 5 get priorities 21–25 and run next. If A has 10 left at 491–500 when B enqueues 500, B gets 491–990, so the two take turns and A's last 10 finish within about 20 jobs. Retries keep their original priority (BullMQ's default), so a retry does not lose its turn. When the queue is empty (nothing waiting, prioritized, active or delayed) the script resets the clock and the per-user hash before assigning. This needs no BullMQ Pro groups.
+
+Observed end to end: one user had 1,145 applications queued. A second user enqueued 3 a few seconds later, and their run finished while the first user still had 1,111 queued. Tests (`api/test/fair-queue.test.ts`) check both directions against a real worker: 5 jobs arriving behind a 500-job backlog, and an older user's last 10 jobs when another user then enqueues 500.
 
 ## Trade-offs
 
-- **Fairness is position-based, not strict round-robin.** Priorities are fixed at enqueue time and never re-balanced, so a steady stream of newcomers can delay the tail of a huge backlog. Prioritized inserts are $O(log n)$ rather than $O(1)$. If a worker crashes between the DB update and the set removal, a stale id can stay in the set and slightly deprioritize that user's future jobs. Priorities are capped at BullMQ's limit of 2^21.
+- **Fairness is virtual-clock based, not strict round-robin.** Ordering is fair to within the worker concurrency (`APPLY_CONCURRENCY`), since the clock moves when jobs start, not per user turn. The clock only grows between resets, which happen only when the queue is completely empty. BullMQ caps priority at 2^21: past that, priorities are clamped (and a warning is logged), so a long-lived deployment that never drains would need periodic rebasing. Prioritized inserts are $O(log n)$ rather than $O(1)$.
 - **Static city table.** Six cities cover this dataset. Real data needs a geocoder or gazetteer, and the radius origin lookup in the API assumes at least one job exists in the user's city.
 - **Exact title matching.** Predictable and index-friendly, but `backend` does not find `backend engineer`. Fuzzy matching was left out on purpose: it is easy to add badly.
 - **Title rules exist twice** (Python and TypeScript). The shared fixture keeps them in sync, but it is still duplication.
@@ -127,8 +135,8 @@ Observed end to end: one user had 1,145 applications queued. A second user enque
 - Deduplicate incrementally against the database, so ingest can run on a stream or a schedule.
 - A real geocoder and a proper location model (countries, multiple cities, hybrid).
 - Fuzzy or synonym title matching (e.g. trigram similarity) with ranking, plus keyset pagination.
-- Re-balance queue priorities periodically, or move to per-user group queues (BullMQ Pro groups or one queue per user with a round-robin dispatcher) for strict fairness.
-- A reconciliation job that rebuilds each user's outstanding set from the `applications` table, to clear stale entries after crashes.
+- Rebase the virtual clock periodically on a queue that never drains, or move to per-user group queues (BullMQ Pro groups or one queue per user with a round-robin dispatcher) for strict fairness.
+- A periodic reconciliation job for `queued` rows with no BullMQ job, so stranded applications recover without waiting for the user's next apply-run.
 - Migrations (e.g. node-pg-migrate or Alembic), structured logging and metrics (queue depth per user, reject reasons), and an OpenAPI spec.
 
 ## Where AI was used

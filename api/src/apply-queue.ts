@@ -36,40 +36,37 @@ export function applicationJobId({ applicationId, generation }: Pick<Application
   return `app-${applicationId}-g${generation}`;
 }
 
-// Fair queueing: each user's not-yet-finished jobs are tracked in a Redis set (job ids, so
-// removal is idempotent across retries and redeliveries). A new application gets BullMQ
-// priority = its position in that user's backlog, so a newcomer's first jobs (priority 1, 2, …)
-// run ahead of a large backlog's tail. BullMQ caps priority at 2^21.
+// Fair queueing is start-time fair queuing on plain BullMQ priorities (lower runs first):
+// - VCLOCK_KEY holds the priority of the most recently started job; the worker raises it.
+// - LAST_KEY is a hash of the last priority handed to each user.
+// A user's batch of n gets start+1 … start+n with start = max(vclock, last[user]): a newcomer
+// slots in at the current clock rather than at 1, and a user's next batch continues after its
+// own previous one. Both reset when the queue is empty. BullMQ caps priority at 2^21.
 export const MAX_PRIORITY = 2_097_152;
-const OUTSTANDING_PREFIX = `${APPLY_QUEUE_NAME}:outstanding:`;
+export const VCLOCK_KEY = `${APPLY_QUEUE_NAME}:vclock`;
+export const LAST_KEY = `${APPLY_QUEUE_NAME}:last`;
 
-export function outstandingKey(userId: string): string {
-  return OUTSTANDING_PREFIX + userId;
-}
-
-// Atomically: count the backlog, then add the new job ids. Returns the count before adding.
+// KEYS: vclock, last, wait, paused, prioritized, active, delayed. ARGV: userId, n, max.
+// Returns start; the batch's priorities are start+1 … start+n (clamped to max by the caller).
 const RESERVE_SCRIPT = `
-  local before = redis.call('SCARD', KEYS[1])
-  redis.call('SADD', KEYS[1], unpack(ARGV))
-  return before`;
+  local busy = redis.call('LLEN', KEYS[3]) + redis.call('LLEN', KEYS[4]) + redis.call('ZCARD', KEYS[5])
+             + redis.call('LLEN', KEYS[6]) + redis.call('ZCARD', KEYS[7])
+  if busy == 0 then redis.call('DEL', KEYS[1], KEYS[2]) end
+  local clock = tonumber(redis.call('GET', KEYS[1]) or '0')
+  local last = tonumber(redis.call('HGET', KEYS[2], ARGV[1]) or '0')
+  local start = math.max(clock, last)
+  redis.call('HSET', KEYS[2], ARGV[1], math.min(start + tonumber(ARGV[2]), tonumber(ARGV[3])))
+  return start`;
 
-type RedisLike = Pick<Redis, "eval" | "scard" | "srem" | "scan" | "del">;
+const ADVANCE_SCRIPT = `
+  local p = tonumber(ARGV[1])
+  if p > tonumber(redis.call('GET', KEYS[1]) or '0') then redis.call('SET', KEYS[1], p) end`;
 
-export async function outstandingCount(redis: RedisLike, userId: string): Promise<number> {
-  return redis.scard(outstandingKey(userId));
-}
+type RedisLike = Pick<Redis, "eval">;
 
-export async function releaseOutstanding(redis: RedisLike, data: ApplicationJobData): Promise<void> {
-  await redis.srem(outstandingKey(data.userId), applicationJobId(data));
-}
-
-export async function clearOutstanding(redis: RedisLike): Promise<void> {
-  let cursor = "0";
-  do {
-    const [next, keys] = await redis.scan(cursor, "MATCH", `${OUTSTANDING_PREFIX}*`, "COUNT", 1000);
-    if (keys.length > 0) await redis.del(...keys);
-    cursor = next;
-  } while (cursor !== "0");
+// Called by the worker when a job starts: vclock = max(vclock, priority).
+export async function advanceClock(redis: RedisLike, priority: number): Promise<void> {
+  await redis.eval(ADVANCE_SCRIPT, 1, VCLOCK_KEY, priority);
 }
 
 function groupByUser(applications: ApplicationJobData[]): Map<string, ApplicationJobData[]> {
@@ -82,20 +79,20 @@ function groupByUser(applications: ApplicationJobData[]): Map<string, Applicatio
 export async function enqueueApplications(queue: ApplyQueue, applications: ApplicationJobData[]): Promise<void> {
   if (applications.length === 0) return;
   const redis = (await queue.client) as unknown as RedisLike;
+  const k = queue.keys;
 
   const jobs: { name: string; data: ApplicationJobData; opts: { jobId: string; priority: number } }[] = [];
   for (const [userId, userApps] of groupByUser(applications)) {
-    const ids = userApps.map(applicationJobId);
-    const before = Number(await redis.eval(RESERVE_SCRIPT, 1, outstandingKey(userId), ...ids));
+    const start = Number(
+      await redis.eval(RESERVE_SCRIPT, 7, VCLOCK_KEY, LAST_KEY, k.wait, k.paused, k.prioritized, k.active, k.delayed, userId, userApps.length, MAX_PRIORITY),
+    );
+    if (start + userApps.length > MAX_PRIORITY) {
+      console.warn(`apply queue: priorities clamped at ${MAX_PRIORITY}; the virtual clock only resets when the queue drains`);
+    }
     userApps.forEach((data, i) =>
-      jobs.push({ name: "apply", data, opts: { jobId: ids[i], priority: Math.min(before + i + 1, MAX_PRIORITY) } }),
+      jobs.push({ name: "apply", data, opts: { jobId: applicationJobId(data), priority: Math.min(start + i + 1, MAX_PRIORITY) } }),
     );
   }
 
-  try {
-    await queue.addBulk(jobs);
-  } catch (err) {
-    await Promise.all(jobs.map((j) => releaseOutstanding(redis, j.data)));
-    throw err;
-  }
+  await queue.addBulk(jobs);
 }

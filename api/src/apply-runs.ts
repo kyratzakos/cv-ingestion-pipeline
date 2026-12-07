@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
+import { applicationJobId, enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
 import type { Db } from "./db.js";
 import { MATCH_FROM, userExists } from "./matches.js";
 import { parseOr400 } from "./validation.js";
@@ -68,7 +68,25 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
     throw err;
   }
 
+  await requeueStranded(db, queue, userId, run.run_id);
   return { run_id: run.run_id, enqueued: run.enqueued, skipped: run.matched - run.enqueued };
+}
+
+// Rows an earlier run committed as queued but never got into BullMQ (the API died between the
+// commit and the enqueue) would otherwise be skipped forever. Job ids are deterministic, so
+// re-adding one whose job does exist by the time addBulk runs is a no-op.
+async function requeueStranded(db: Db, queue: ApplyQueue, userId: string, currentRunId: number): Promise<void> {
+  const { rows } = await db.query<{ applicationId: number; generation: number }>(
+    `SELECT id AS "applicationId", generation FROM applications
+     WHERE user_id = $1 AND status = 'queued' AND run_id <> $2`,
+    [userId, currentRunId],
+  );
+  const stranded: ApplicationJobData[] = [];
+  for (const row of rows) {
+    const data = { ...row, userId };
+    if (!(await queue.getJob(applicationJobId(data)))) stranded.push(data);
+  }
+  await enqueueApplications(queue, stranded);
 }
 
 export async function getApplyRun(db: Db, userId: string, runId: number): Promise<ApplyRunStatus | undefined> {

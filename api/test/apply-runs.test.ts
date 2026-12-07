@@ -1,8 +1,9 @@
 import { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createApplyQueue } from "../src/apply-queue.js";
-import { startApplyWorker, type Simulate } from "../src/apply-worker-core.js";
+import { Worker } from "bullmq";
+import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, createApplyQueue, type ApplicationJobData } from "../src/apply-queue.js";
+import { processApplication, startApplyWorker, type Simulate } from "../src/apply-worker-core.js";
 import { createApp } from "../src/app.js";
 import { resetDb, seedJobs, testPool, testRedisUrl } from "./helpers.js";
 
@@ -128,6 +129,61 @@ describe("apply worker", () => {
     release();
     const run = await waitForRun(body.run_id, (r) => r.done);
     expect(run.counts.succeeded).toBe(3);
+  });
+});
+
+describe("applications stranded as queued", () => {
+  it("are re-enqueued by the next run when the API died between the DB commit and the enqueue", async () => {
+    const first = await request(app).post("/users/alice/apply-runs").expect(201);
+    // The rows are committed as queued; dropping the BullMQ jobs leaves them as a crash would.
+    await applyQueue.obliterate({ force: true });
+
+    runWorker(async () => {});
+    const second = await request(app).post("/users/alice/apply-runs").expect(201);
+    expect(second.body).toMatchObject({ enqueued: 0, skipped: 3 });
+
+    const run = await waitForRun(first.body.run_id, (r) => r.done);
+    expect(run.counts).toEqual({ queued: 0, processing: 0, succeeded: 3, failed: 0 });
+  });
+
+  it("are marked failed when the enqueue itself throws, so the next run retries them", async () => {
+    const broken = createApplyQueue(redis);
+    broken.addBulk = async () => {
+      throw new Error("redis down");
+    };
+    const brokenApp = createApp({ pool, applyQueue: broken });
+    await request(brokenApp).post("/users/alice/apply-runs").expect(500);
+
+    runWorker(async () => {});
+    const retried = await request(app).post("/users/alice/apply-runs").expect(201);
+    expect(retried.body).toMatchObject({ enqueued: 3, skipped: 0 });
+    const run = await waitForRun(retried.body.run_id, (r) => r.done);
+    expect(run.counts.succeeded).toBe(3);
+    await broken.close();
+  });
+});
+
+describe("failures outside the processor", () => {
+  it("marks an application failed when its job stalls past the limit (e.g. its worker died)", async () => {
+    const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
+
+    // A worker that takes one job, starts processing it, then "dies": its lock is never renewed.
+    const dead = new Worker<ApplicationJobData>(APPLY_QUEUE_NAME, null, { connection: redis, lockDuration: 200 });
+    const job = (await dead.getNextJob("dead-token"))!;
+    void processApplication(pool, job.data, { number: 1, max: APPLY_ATTEMPTS }, () => new Promise(() => {}));
+    await waitForRun(body.run_id, (r) => r.counts.processing === 1);
+
+    worker = startApplyWorker({
+      db: pool,
+      connection: redis,
+      concurrency: 5,
+      simulate: async () => {},
+      workerOptions: { stalledInterval: 100, maxStalledCount: 0 },
+    });
+
+    const run = await waitForRun(body.run_id, (r) => r.done);
+    expect(run.counts).toEqual({ queued: 0, processing: 0, succeeded: 2, failed: 1 });
+    await dead.close(true);
   });
 });
 

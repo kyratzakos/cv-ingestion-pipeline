@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { Worker, type Job } from "bullmq";
+import { Worker, type Job, type WorkerOptions } from "bullmq";
 import type { Redis } from "ioredis";
-import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, releaseOutstanding, type ApplicationJobData } from "./apply-queue.js";
+import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, advanceClock, type ApplicationJobData } from "./apply-queue.js";
 import type { Db } from "./db.js";
 
 export type Simulate = (data: ApplicationJobData) => Promise<void>;
@@ -57,27 +57,47 @@ export async function processApplication(
   );
 }
 
+export async function markFailed(db: Db, data: ApplicationJobData, error: string): Promise<void> {
+  await db.query(
+    `UPDATE applications SET status = 'failed', last_error = $3, updated_at = now()
+     WHERE id = $1 AND generation = $2 AND status IN ('queued', 'processing')`,
+    [data.applicationId, data.generation, error],
+  );
+}
+
 export interface ApplyWorkerOptions {
   db: Db;
   connection: Redis;
   concurrency: number;
   simulate?: Simulate;
+  workerOptions?: Pick<WorkerOptions, "stalledInterval" | "maxStalledCount" | "lockDuration">;
 }
 
-export function startApplyWorker({ db, connection, concurrency, simulate = createSimulator() }: ApplyWorkerOptions): Worker<ApplicationJobData> {
-  return new Worker<ApplicationJobData>(
+export function startApplyWorker({
+  db,
+  connection,
+  concurrency,
+  simulate = createSimulator(),
+  workerOptions,
+}: ApplyWorkerOptions): Worker<ApplicationJobData> {
+  const worker = new Worker<ApplicationJobData>(
     APPLY_QUEUE_NAME,
     async (job: Job<ApplicationJobData>) => {
+      await advanceClock(connection, job.opts.priority ?? 0);
       const attempt = { number: job.attemptsMade + 1, max: job.opts.attempts ?? APPLY_ATTEMPTS };
-      try {
-        await processApplication(db, job.data, attempt, simulate);
-      } catch (err) {
-        // A retry stays in the user's backlog; only the final failure leaves it.
-        if (attempt.number >= attempt.max) await releaseOutstanding(connection, job.data);
-        throw err;
-      }
-      await releaseOutstanding(connection, job.data);
+      await processApplication(db, job.data, attempt, simulate);
     },
-    { connection, concurrency },
+    { connection, concurrency, ...workerOptions },
   );
+  // BullMQ can fail a job without the processor finishing it (a job that stalled past
+  // maxStalledCount is failed on its next pickup without running). Once the job is finally
+  // failed, make sure its row is too; a no-op when the processor already marked it.
+  worker.on("failed", (job, err) => {
+    if (!job) return;
+    void (async () => {
+      if (!(await job.isFailed())) return;
+      await markFailed(db, job.data, err.message);
+    })().catch((e: unknown) => console.error(`could not mark application ${job.data.applicationId} failed:`, e));
+  });
+  return worker;
 }

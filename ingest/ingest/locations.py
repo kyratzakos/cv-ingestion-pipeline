@@ -28,7 +28,11 @@ KNOWN_CITIES = {
 
 
 REMOTE_FIELD = re.compile(r"^\s*remote\s*\((?P<city>[^)]*)\)\s*$", re.IGNORECASE)
-TITLE_REMOTE_MARKER = re.compile(r"[-\u2013\u2014|]\s*remote\s*$|\(\s*100%\s*remote\s*\)", re.IGNORECASE)
+TRAILING_NOISE = r"(?:\s*(?:\((?:[a-z]\s*/\s*)+[a-z]\)|\[[^\]]*\]|!+|\burgent\b))*"
+TITLE_REMOTE_MARKER = re.compile(
+    r"[-\u2013\u2014|]\s*remote" + TRAILING_NOISE + r"\s*$|\(\s*100%\s*remote\s*\)",
+    re.IGNORECASE,
+)
 TITLE_CITY_TAG = re.compile(r"\[([^\]]+)\]")
 
 log = logging.getLogger(__name__)

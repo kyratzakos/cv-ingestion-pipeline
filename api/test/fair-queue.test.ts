@@ -3,10 +3,10 @@ import request from "supertest";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   APPLY_ATTEMPTS,
-  clearOutstanding,
   createApplyQueue,
   enqueueApplications,
-  outstandingCount,
+  LAST_KEY,
+  VCLOCK_KEY,
   type ApplicationJobData,
 } from "../src/apply-queue.js";
 import { startApplyWorker, type Simulate } from "../src/apply-worker-core.js";
@@ -21,7 +21,7 @@ const app = createApp({ pool, applyQueue: queue });
 beforeEach(async () => {
   await resetDb(pool);
   await queue.obliterate({ force: true });
-  await clearOutstanding(redis);
+  await redis.del(VCLOCK_KEY, LAST_KEY);
 });
 
 let worker: { close(): Promise<void> } | undefined;
@@ -77,15 +77,13 @@ async function priorities(userId: string, generation = 1): Promise<number[]> {
 }
 
 describe("enqueueApplications priorities", () => {
-  it("gives each application its position in the user's outstanding backlog", async () => {
+  it("continues a user's next batch after that user's own last priority", async () => {
     await enqueueApplications(queue, apps("alice", 1, 3));
     await enqueueApplications(queue, apps("bob", 100, 2));
     await enqueueApplications(queue, apps("alice", 10, 2));
 
     expect(await priorities("alice")).toEqual([1, 2, 3, 4, 5]);
     expect(await priorities("bob")).toEqual([1, 2]);
-    expect(await outstandingCount(redis, "alice")).toBe(5);
-    expect(await outstandingCount(redis, "bob")).toBe(2);
   });
 
   it("keeps the queue's retry options on prioritized jobs", async () => {
@@ -96,50 +94,44 @@ describe("enqueueApplications priorities", () => {
   });
 });
 
-describe("outstanding counter", () => {
-  beforeEach(async () => {
+describe("virtual clock", () => {
+  it("restarts priorities at 1 once the queue has drained", async () => {
     await seedJobs(pool, jobsTitled("be", "Backend Engineer", 3));
     await request(app).post("/users/alice/preferences").send({ titles: ["backend engineer"] }).expect(200);
-  });
-
-  it("drops to zero once every application succeeds, including after retries", async () => {
-    const seen = new Map<number, number>();
-    runWorker(async ({ applicationId }) => {
-      const n = (seen.get(applicationId) ?? 0) + 1;
-      seen.set(applicationId, n);
-      if (n === 1) throw new Error("flaky");
-    });
+    runWorker(async () => {});
     const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
-    expect(await outstandingCount(redis, "alice")).toBe(3);
+    await until(() => runStatus("alice", body.run_id), (r) => r.done);
+    await until(() => queue.getJobCounts("wait", "prioritized", "active", "delayed"), (c) => Object.values(c).every((n) => n === 0));
+    await worker?.close();
+    worker = undefined;
 
-    const run = await until(() => runStatus("alice", body.run_id), (r) => r.done);
+    await enqueueApplications(queue, apps("alice", 100, 2));
+    await enqueueApplications(queue, apps("bob", 200, 2));
 
-    expect(run.counts.succeeded).toBe(3);
-    expect(await until(() => outstandingCount(redis, "alice"), (n) => n === 0)).toBe(0);
+    expect(await priorities("alice")).toEqual([1, 2]);
+    expect(await priorities("bob")).toEqual([1, 2]);
   });
 
-  it("releases on final failure and counts a failed pair again when a later run re-enqueues it", async () => {
-    let failing = true;
-    let release!: () => void;
-    let gate: Promise<void> = Promise.resolve();
-    runWorker(async () => {
-      if (failing) throw new Error("always down");
-      await gate;
-    });
-    const first = await request(app).post("/users/alice/apply-runs").expect(201);
-    await until(() => runStatus("alice", first.body.run_id), (r) => r.done);
-    expect(await until(() => outstandingCount(redis, "alice"), (n) => n === 0)).toBe(0);
+  it("a retry keeps its priority and runs ahead of jobs enqueued after it", async () => {
+    await seedJobs(pool, [...jobsTitled("be", "Backend Engineer", 1), ...jobsTitled("de", "Data Engineer", 20)]);
+    await request(app).post("/users/alice/preferences").send({ titles: ["backend engineer"] }).expect(200);
+    await request(app).post("/users/bob/preferences").send({ titles: ["data engineer"] }).expect(200);
+    await request(app).post("/users/alice/apply-runs").expect(201);
+    const bob = await request(app).post("/users/bob/apply-runs").expect(201);
 
-    failing = false;
-    gate = new Promise<void>((r) => (release = r));
-    const second = await request(app).post("/users/alice/apply-runs").expect(201);
-    expect(second.body.enqueued).toBe(3);
-    expect(await outstandingCount(redis, "alice")).toBe(3);
-    expect(await priorities("alice", 2)).toEqual([1, 2, 3]);
+    const completed: string[] = [];
+    let aliceAttempts = 0;
+    runWorker(async ({ userId }) => {
+      if (userId === "alice" && ++aliceAttempts === 1) throw new Error("flaky");
+      await new Promise((r) => setTimeout(r, 10));
+      completed.push(userId);
+    }, 1);
 
-    release();
-    await until(() => runStatus("alice", second.body.run_id), (r) => r.done);
-    expect(await until(() => outstandingCount(redis, "alice"), (n) => n === 0)).toBe(0);
+    await until(() => runStatus("bob", bob.body.run_id), (r) => r.done);
+
+    expect(aliceAttempts).toBe(2);
+    // Losing its priority on retry would put alice behind all 20 of bob's jobs.
+    expect(completed.indexOf("alice")).toBeLessThan(5);
   });
 });
 
@@ -164,7 +156,7 @@ describe("fairness between users", () => {
     expect(bob.body.enqueued).toBe(5);
 
     await until(() => runStatus("bob", bob.body.run_id), (r) => r.done);
-    const aliceDoneWhenBobFinished = completed.filter((u) => u === "alice").length;
+    const aliceDoneWhenBobFinished = completed.slice(0, completed.lastIndexOf("bob")).filter((u) => u === "alice").length;
 
     // Without priorities bob would wait for alice's whole remaining backlog (~480 jobs).
     expect(aliceDoneWhenBobFinished - aliceDoneBeforeBob).toBeLessThan(50);
@@ -172,4 +164,36 @@ describe("fairness between users", () => {
 
     await until(() => runStatus("alice", alice.body.run_id), (r) => r.done, 60_000);
   }, 90_000);
+
+  it("an older user's last 10 jobs are not stuck behind a later user's 500", async () => {
+    await seedJobs(pool, [...jobsTitled("be", "Backend Engineer", 500), ...jobsTitled("de", "Data Engineer", 500)]);
+    await request(app).post("/users/alice/preferences").send({ titles: ["backend engineer"] }).expect(200);
+    await request(app).post("/users/bob/preferences").send({ titles: ["data engineer"] }).expect(200);
+
+    const completed: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let aliceStarted = 0;
+    runWorker(async ({ userId }) => {
+      if (userId === "alice" && ++aliceStarted > 490) await gate;
+      await new Promise((r) => setTimeout(r, 2));
+      completed.push(userId);
+    });
+
+    const alice = await request(app).post("/users/alice/apply-runs").expect(201);
+    await until(async () => completed.length, (n) => n >= 490, 60_000);
+
+    const bob = await request(app).post("/users/bob/apply-runs").expect(201);
+    expect(bob.body.enqueued).toBe(500);
+    release();
+
+    await until(() => runStatus("bob", bob.body.run_id), (r) => r.done, 60_000);
+    await until(() => runStatus("alice", alice.body.run_id), (r) => r.done);
+    const afterBobArrived = completed.slice(490);
+    const completionsUntilAliceDone = afterBobArrived.lastIndexOf("alice") + 1;
+
+    // With priorities restarting at 1 for bob, alice's last 10 would wait for ~490 of bob's jobs.
+    expect(completionsUntilAliceDone).toBeGreaterThanOrEqual(10);
+    expect(completionsUntilAliceDone).toBeLessThanOrEqual(20);
+  }, 120_000);
 });

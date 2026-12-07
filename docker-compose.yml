@@ -30,7 +30,7 @@ services:
     environment:
       DATABASE_URL: postgresql://app:app@postgres:5432/jobs
       JOBS_FILE: /data/jobs.json
-      INGEST_REFERENCE_DATE: ${INGEST_REFERENCE_DATE:-}
+      INGEST_REFERENCE_DATE: ${INGEST_REFERENCE_DATE:-2026-11-03}
     volumes:
       - ./jobs.json:/data/jobs.json:ro
       - ./fixtures:/app/fixtures:ro
