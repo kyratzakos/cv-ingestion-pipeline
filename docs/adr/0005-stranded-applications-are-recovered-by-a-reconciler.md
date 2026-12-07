@@ -1,0 +1,3 @@
+# Stranded queued applications are recovered by a periodic reconciler in the apply-worker
+
+An application committed as `queued` whose enqueue never happened (the API died in between) is found by a reconciler in the apply-worker: `queued` rows not updated for a grace period whose deterministic job id (`app-<applicationId>-g<generation>`) does not exist in Redis are re-enqueued through `enqueueApplications`. This replaced the recovery inside `startApplyRun`, which only ran when the same user started another run and cost one Redis round trip per queued row on the request path. A transactional outbox was rejected as more moving parts for a rare crash; the cost is up to grace + interval of delay for those rows.

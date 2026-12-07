@@ -30,6 +30,8 @@ All variables are optional. See `.env.example`.
 | `API_PORT`, `POSTGRES_PORT`, `REDIS_PORT` | 3000, 5432, 6379 | Host ports, if the defaults are taken |
 | `INGEST_REFERENCE_DATE` | 2026-11-03 | `YYYY-MM-DD` date that relative dates ("3 days ago") are resolved against. Keep it fixed: re-runs are only idempotent against the same reference date. An invalid value aborts ingest. |
 | `APPLY_CONCURRENCY` | 5 | Applications the apply-worker processes in parallel |
+| `APPLY_RECONCILE_INTERVAL_MS` | 30000 | How often the apply-worker looks for stranded `queued` applications |
+| `APPLY_RECONCILE_GRACE_MS` | 60000 | How long since its last update a `queued` row must be before it counts as stranded |
 
 ### Example calls
 
@@ -105,7 +107,7 @@ Results are ordered by `posted_at` newest first, paginated with `page`/`limit` a
 
 `POST /users/:id/apply-runs` runs one SQL statement that creates an `apply_runs` row and upserts an `applications` row per current match, unique on `(user_id, job_id)`. Pairs that are already queued, processing or succeeded are skipped, so calling it twice never applies twice, even concurrently. Pairs that previously failed are moved to the new run and re-enqueued with an incremented `generation`. The BullMQ job id is `app-<applicationId>-g<generation>`, so BullMQ itself also refuses duplicates, and a stale job from an earlier generation can't overwrite a newer one.
 
-The worker simulates each application with a 200–800 ms delay and a 10% failure rate. Failures retry up to 3 attempts with exponential backoff (1 s, 2 s). After the last attempt the application is marked `failed` and a later run picks it up. This also happens when BullMQ fails a job without the processor finishing it (a job that stalled past `maxStalledCount` because its worker died): the worker's `failed` handler marks the row `failed`, and is a no-op when the processor already did. If enqueueing to Redis fails, the run's rows are marked failed for the same reason. If the API dies between committing the rows and enqueueing them, the rows stay `queued` with no BullMQ job behind them; the user's next apply-run finds such rows (`queue.getJob` is null) and enqueues them again.
+The worker simulates each application with a 200–800 ms delay and a 10% failure rate. Failures retry up to 3 attempts with exponential backoff (1 s, 2 s). After the last attempt the application is marked `failed` and a later run picks it up. This also happens when BullMQ fails a job without the processor finishing it (a job that stalled past `maxStalledCount` because its worker died): the worker's `failed` handler marks the row `failed`, and is a no-op when the processor already did. If enqueueing to Redis fails, the run's rows are marked failed for the same reason. If the API dies between committing the rows and enqueueing them, the rows stay `queued` with no BullMQ job behind them. A reconciler in the apply-worker recovers them without any user action: every `APPLY_RECONCILE_INTERVAL_MS` it takes `queued` rows not updated for `APPLY_RECONCILE_GRACE_MS`, checks whether the job `app-<applicationId>-g<generation>` exists in Redis, and enqueues the missing ones through the normal path, so they get fair-queue priorities. Deterministic job ids make a re-add of a job that does exist a no-op, and the generation guard makes a stale one harmless.
 
 ### Fair queueing
 
@@ -136,7 +138,7 @@ Observed end to end: one user had 1,145 applications queued. A second user enque
 - A real geocoder and a proper location model (countries, multiple cities, hybrid).
 - Fuzzy or synonym title matching (e.g. trigram similarity) with ranking, plus keyset pagination.
 - Rebase the virtual clock periodically on a queue that never drains, or move to per-user group queues (BullMQ Pro groups or one queue per user with a round-robin dispatcher) for strict fairness.
-- A periodic reconciliation job for `queued` rows with no BullMQ job, so stranded applications recover without waiting for the user's next apply-run.
+- A transactional outbox instead of the stranded-row reconciler, so a crash between commit and enqueue costs nothing rather than up to grace + interval of delay.
 - Migrations (e.g. node-pg-migrate or Alembic), structured logging and metrics (queue depth per user, reject reasons), and an OpenAPI spec.
 
 ## Where AI was used

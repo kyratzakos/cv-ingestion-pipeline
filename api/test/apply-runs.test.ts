@@ -2,9 +2,10 @@ import { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Worker } from "bullmq";
-import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, createApplyQueue, type ApplicationJobData } from "../src/apply-queue.js";
+import { APPLY_ATTEMPTS, APPLY_QUEUE_NAME, LAST_KEY, VCLOCK_KEY, createApplyQueue, type ApplicationJobData } from "../src/apply-queue.js";
 import { processApplication, startApplyWorker, type Simulate } from "../src/apply-worker-core.js";
 import { createApp } from "../src/app.js";
+import { startStrandedReconciler } from "../src/stranded-reconciler.js";
 import { resetDb, seedJobs, testPool, testRedisUrl } from "./helpers.js";
 
 const pool = testPool();
@@ -15,6 +16,7 @@ const app = createApp({ pool, applyQueue });
 beforeEach(async () => {
   await resetDb(pool);
   await applyQueue.obliterate({ force: true });
+  await redis.del(VCLOCK_KEY, LAST_KEY);
   await seedJobs(pool, [
     { sourceId: "j1", title: "Senior Backend Engineer", company: "Initech", postedAt: "2026-10-01" },
     { sourceId: "j2", title: "Backend Engineer (m/f/d)", company: "Wayne Systems", postedAt: "2026-10-20" },
@@ -25,22 +27,33 @@ beforeEach(async () => {
 });
 
 let worker: { close(): Promise<void> } | undefined;
+let reconciler: { close(): Promise<void> } | undefined;
 
 function runWorker(simulate: Simulate) {
   worker = startApplyWorker({ db: pool, connection: redis, concurrency: 5, simulate });
 }
 
+function runReconciler({ graceMs }: { graceMs: number }) {
+  reconciler = startStrandedReconciler({ db: pool, queue: applyQueue, intervalMs: 50, graceMs });
+}
+
 afterEach(async () => {
+  await reconciler?.close();
+  reconciler = undefined;
   await worker?.close();
   worker = undefined;
 });
 
+async function getRun(runId: number) {
+  return (await request(app).get(`/users/alice/apply-runs/${runId}`).expect(200)).body;
+}
+
 async function waitForRun(runId: number, done: (body: any) => boolean) {
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const res = await request(app).get(`/users/alice/apply-runs/${runId}`).expect(200);
-    if (done(res.body)) return res.body;
-    if (Date.now() > deadline) throw new Error(`run ${runId} did not settle: ${JSON.stringify(res.body)}`);
+    const body = await getRun(runId);
+    if (done(body)) return body;
+    if (Date.now() > deadline) throw new Error(`run ${runId} did not settle: ${JSON.stringify(body)}`);
     await new Promise((r) => setTimeout(r, 25));
   }
 }
@@ -133,16 +146,40 @@ describe("apply worker", () => {
 });
 
 describe("applications stranded as queued", () => {
-  it("are re-enqueued by the next run when the API died between the DB commit and the enqueue", async () => {
-    const first = await request(app).post("/users/alice/apply-runs").expect(201);
+  it("are recovered by the reconciler without a new run when the API died between the DB commit and the enqueue", async () => {
+    const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
     await applyQueue.obliterate({ force: true });
 
     runWorker(async () => {});
-    const second = await request(app).post("/users/alice/apply-runs").expect(201);
-    expect(second.body).toMatchObject({ enqueued: 0, skipped: 3 });
+    runReconciler({ graceMs: 0 });
 
-    const run = await waitForRun(first.body.run_id, (r) => r.done);
+    const run = await waitForRun(body.run_id, (r) => r.done);
     expect(run.counts).toEqual({ queued: 0, processing: 0, succeeded: 3, failed: 0 });
+    expect(run.attempts).toBe(3);
+  });
+
+  it("are left alone by the reconciler while still inside the grace period", async () => {
+    const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
+    await applyQueue.obliterate({ force: true });
+
+    runWorker(async () => {});
+    runReconciler({ graceMs: 60_000 });
+    await new Promise((r) => setTimeout(r, 300));
+
+    const run = await getRun(body.run_id);
+    expect(run.counts).toEqual({ queued: 3, processing: 0, succeeded: 0, failed: 0 });
+  });
+
+  it("are not re-added by the reconciler while their BullMQ job still exists", async () => {
+    await request(app).post("/users/alice/apply-runs").expect(201);
+    const before = (await applyQueue.getJobs(["prioritized", "waiting"])).map((j) => [j.id, j.opts.priority]);
+
+    runReconciler({ graceMs: 0 });
+    await new Promise((r) => setTimeout(r, 300));
+
+    const after = (await applyQueue.getJobs(["prioritized", "waiting"])).map((j) => [j.id, j.opts.priority]);
+    expect(after).toEqual(before);
+    expect(await redis.hget(LAST_KEY, "alice")).toBe("3");
   });
 
   it("are marked failed when the enqueue itself throws, so the next run retries them", async () => {

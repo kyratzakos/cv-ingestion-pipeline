@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
-import { applicationJobId, enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
+import { enqueueApplications, type ApplicationJobData, type ApplyQueue } from "./apply-queue.js";
 import { sqlStatus, type ApplicationStatus } from "./application-status.js";
 import type { Db } from "./db.js";
 import { MATCH_FROM_WHERE } from "./matches.js";
@@ -63,22 +63,7 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
     throw err;
   }
 
-  await requeueStranded(db, queue, userId, run.run_id);
   return { run_id: run.run_id, enqueued: run.enqueued, skipped: run.matched - run.enqueued };
-}
-
-async function requeueStranded(db: Db, queue: ApplyQueue, userId: string, currentRunId: number): Promise<void> {
-  const { rows } = await db.query<{ applicationId: number; generation: number }>(
-    `SELECT id AS "applicationId", generation FROM applications
-     WHERE user_id = $1 AND status = ${sqlStatus("queued")} AND run_id <> $2`,
-    [userId, currentRunId],
-  );
-  const stranded: ApplicationJobData[] = [];
-  for (const row of rows) {
-    const data = { ...row, userId };
-    if (!(await queue.getJob(applicationJobId(data)))) stranded.push(data);
-  }
-  await enqueueApplications(queue, stranded);
 }
 
 export async function getApplyRun(db: Db, userId: string, runId: number): Promise<ApplyRunStatus | undefined> {
