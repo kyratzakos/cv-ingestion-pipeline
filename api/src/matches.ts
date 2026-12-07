@@ -23,10 +23,7 @@ export interface MatchPage {
 }
 
 const WITHIN_RADIUS = `(p.radius_km IS NOT NULL AND j.lat IS NOT NULL
-    AND (SELECT haversine_km(o.lat, o.lon, j.lat, j.lon)
-         FROM jobs o
-         WHERE lower(o.city) = lower(p.location) AND o.lat IS NOT NULL
-         LIMIT 1) <= p.radius_km)`;
+    AND haversine_km(origin.lat, origin.lon, j.lat, j.lon) <= p.radius_km)`;
 
 const MATCH_CONDITIONS = [
   `(cardinality(p.normalized_titles) = 0 OR j.normalized_title = ANY(p.normalized_titles))`,
@@ -39,6 +36,7 @@ const MATCH_CONDITIONS = [
 export const MATCH_FROM_WHERE = `
   FROM jobs j
   JOIN preferences p ON p.user_id = $1
+  LEFT JOIN cities origin ON lower(origin.name) = lower(p.location)
   WHERE ${MATCH_CONDITIONS.join("\n    AND ")}`;
 
 export async function findMatches(db: Db, userId: string, page: number, limit: number): Promise<MatchPage> {

@@ -91,3 +91,12 @@ RETURN 2 * 6371 * asin(sqrt(
 ));
 
 ALTER TABLE jobs ADD COLUMN merged_source_ids TEXT[] NOT NULL DEFAULT '{}';
+
+CREATE TABLE cities (
+    name    TEXT PRIMARY KEY,
+    country TEXT NOT NULL,
+    lat     DOUBLE PRECISION NOT NULL,
+    lon     DOUBLE PRECISION NOT NULL
+);
+
+CREATE UNIQUE INDEX cities_name_ci_idx ON cities (lower(name));

@@ -1,7 +1,7 @@
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { resetDb, seedJobs, setJobLocation, testPool } from "./helpers.js";
+import { resetDb, seedCities, seedJobs, setJobLocation, testPool } from "./helpers.js";
 
 const pool = testPool();
 const app = createApp({ pool });
@@ -12,6 +12,7 @@ const BERLIN = { city: "Berlin", lat: 52.52, lon: 13.405 };
 
 beforeEach(async () => {
   await resetDb(pool);
+  await seedCities(pool);
   await seedJobs(pool, [
     { sourceId: "athens", title: "Backend Engineer", company: "Initech", postedAt: "2026-10-05" },
     { sourceId: "thessaloniki", title: "Backend Engineer", company: "Initech", postedAt: "2026-10-04" },
@@ -52,6 +53,13 @@ describe("radius preference", () => {
     await savePrefs("u3", { titles: ["backend engineer"], location: "Athens" }).expect(200);
 
     expect(await matchIds("u3")).toEqual(["athens", "remote-berlin"]);
+  });
+
+  it("takes the origin from the cities table even when no job is stored in that city", async () => {
+    await pool.query("DELETE FROM jobs WHERE source_id = 'athens'");
+    await savePrefs("u7", { titles: ["backend engineer"], location: "Athens", radius_km: 400 }).expect(200);
+
+    expect(await matchIds("u7")).toEqual(["thessaloniki", "remote-berlin"]);
   });
 
   it("echoes the saved radius", async () => {

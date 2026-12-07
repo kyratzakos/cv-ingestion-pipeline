@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import replace
-from typing import Any, Optional
+from typing import Any, List, Optional, Tuple
 
 from ingest.models import Location, Rejected
 
@@ -27,6 +27,10 @@ TITLE_REMOTE_MARKER = re.compile(
 TITLE_CITY_TAG = re.compile(r"\[([^\]]+)\]")
 
 log = logging.getLogger(__name__)
+
+
+def city_rows() -> List[Tuple[str, str, float, float]]:
+    return [(c.city, c.country, c.lat, c.lon) for c in KNOWN_CITIES.values()]
 
 
 def has_remote_marker(title: str) -> bool:

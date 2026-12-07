@@ -47,12 +47,25 @@ export async function savePreferences(db: Db, userId: string, prefs: Preferences
   );
 }
 
+export async function canonicalCity(db: Db, name: string): Promise<string | null> {
+  const { rows } = await db.query<{ name: string }>("SELECT name FROM cities WHERE lower(name) = lower($1)", [name]);
+  return rows[0]?.name ?? null;
+}
+
 export function preferencesRouter(db: Db): Router {
   const router = Router();
 
   router.post("/users/:id/preferences", async (req, res) => {
     const prefs = parseOr400(preferencesSchema, req.body ?? {}, res);
     if (!prefs) return;
+    if (prefs.location !== undefined) {
+      const city = await canonicalCity(db, prefs.location);
+      if (city === null) {
+        res.status(400).json({ error: "invalid request", issues: [{ path: ["location"], message: `unknown city: ${prefs.location}` }] });
+        return;
+      }
+      prefs.location = city;
+    }
     await savePreferences(db, req.params.id, prefs);
     res.json({ user_id: req.params.id, ...prefs });
   });

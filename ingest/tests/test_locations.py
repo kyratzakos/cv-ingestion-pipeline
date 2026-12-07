@@ -141,3 +141,14 @@ def test_title_city_agreeing_with_the_field_does_not_warn(caplog):
         only_job(title="QA Engineer [Athens]", location="Athens, GR")
 
     assert caplog.records == []
+
+
+def test_city_rows_cover_every_known_city():
+    from ingest.locations import city_rows
+
+    rows = city_rows()
+
+    assert ("Athens", "GR", 37.9838, 23.7275) in rows
+    assert sorted(name for name, _, _, _ in rows) == [
+        "Amsterdam", "Athens", "Berlin", "Lisbon", "London", "Thessaloniki",
+    ]

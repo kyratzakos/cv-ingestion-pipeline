@@ -5,6 +5,7 @@ from typing import List
 import psycopg
 from psycopg.types.json import Jsonb
 
+from ingest.locations import city_rows
 from ingest.models import Job
 
 INSERT_JOB = """
@@ -14,6 +15,17 @@ INSERT INTO jobs (source_id, title, company, location_raw, posted_at, url, poste
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (source_id) DO NOTHING
 """
+
+UPSERT_CITY = """
+INSERT INTO cities (name, country, lat, lon)
+VALUES (%s, %s, %s, %s)
+ON CONFLICT (name) DO UPDATE SET country = EXCLUDED.country, lat = EXCLUDED.lat, lon = EXCLUDED.lon
+"""
+
+
+def store_cities(conn: psycopg.Connection) -> None:
+    with conn.cursor() as cur:
+        cur.executemany(UPSERT_CITY, city_rows())
 
 
 def store_jobs(conn: psycopg.Connection, jobs: List[Job]) -> None:

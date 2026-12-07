@@ -1,13 +1,14 @@
 import request from "supertest";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
-import { resetDb, seedJobs, setJobLocation, testPool } from "./helpers.js";
+import { resetDb, seedCities, seedJobs, setJobLocation, testPool } from "./helpers.js";
 
 const pool = testPool();
 const app = createApp({ pool });
 
 beforeEach(async () => {
   await resetDb(pool);
+  await seedCities(pool);
   await seedJobs(pool, [
     { sourceId: "athens", title: "Backend Engineer", company: "Initech", postedAt: "2026-10-05" },
     { sourceId: "lisbon", title: "Backend Engineer", company: "Initech", postedAt: "2026-10-04" },
@@ -46,6 +47,19 @@ describe("location preference", () => {
     const res = await request(app)
       .post("/users/u3/preferences")
       .send({ titles: ["backend engineer"], location: " Lisbon " })
+      .expect(200);
+
+    expect(res.body.location).toBe("Lisbon");
+  });
+
+  it("rejects a city that is not in the cities table", async () => {
+    await request(app).post("/users/u5/preferences").send({ titles: ["backend engineer"], location: "Atlantis" }).expect(400);
+  });
+
+  it("stores and echoes the canonical city name", async () => {
+    const res = await request(app)
+      .post("/users/u6/preferences")
+      .send({ titles: ["backend engineer"], location: "lisbon" })
       .expect(200);
 
     expect(res.body.location).toBe("Lisbon");

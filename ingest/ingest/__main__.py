@@ -9,7 +9,7 @@ import psycopg
 from ingest.dates import reference_date_from_env
 from ingest.pipeline import process_records
 from ingest.rejects import store_rejects
-from ingest.store import store_jobs
+from ingest.store import store_cities, store_jobs
 
 
 def main() -> int:
@@ -24,6 +24,7 @@ def main() -> int:
         print(f"reject source_id={reject.source_id} reason={reject.reason}")
 
     with psycopg.connect(database_url) as conn:
+        store_cities(conn)
         store_jobs(conn, result.jobs)
         store_rejects(conn, result.rejects)
 

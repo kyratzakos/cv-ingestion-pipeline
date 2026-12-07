@@ -61,7 +61,7 @@ cd api && npm ci && npm test
 npx tsc --noEmit   # typecheck
 ```
 
-There are 102 pytest and 66 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
+There are 109 pytest and 73 Vitest tests. The API tests run against a real Postgres with the real schema, and the queue tests against a real Redis and BullMQ worker, with the 200–800 ms delay and the failure rate injected so they are deterministic.
 
 ## Design decisions
 
@@ -77,7 +77,7 @@ Re-running ingest is idempotent only while the reference date stays fixed. On a 
 
 ### Locations
 
-Locations come as strings (`"Berlin"`, `"Athens, GR"`), objects (`{"city": ...}`), `Remote (City)`, or junk such as numbers. They are resolved against a small static table of the six cities in the dataset, which also gives country and coordinates. When the field is unusable we try to recover from the title: a `[City]` tag gives the city, and a remote marker (`- Remote`, `(100% Remote)`) makes the job remote with no city. If the field and a title tag disagree, the field wins and a warning is logged. A record with no city and no remote marker is rejected. `Remote (UnknownCity)` counts as unusable.
+Locations come as strings (`"Berlin"`, `"Athens, GR"`), objects (`{"city": ...}`), `Remote (City)`, or junk such as numbers. They are resolved against a small static table of the six cities in the dataset, which also gives country and coordinates. Ingest also writes that table to `cities`, which the API uses to validate a preferred location and as the radius origin. When the field is unusable we try to recover from the title: a `[City]` tag gives the city, and a remote marker (`- Remote`, `(100% Remote)`) makes the job remote with no city. If the field and a title tag disagree, the field wins and a warning is logged. A record with no city and no remote marker is rejected. `Remote (UnknownCity)` counts as unusable.
 
 ### Title normalization
 
@@ -97,7 +97,7 @@ Preferences need at least one of `titles` or `companies`. Location alone would m
 
 - **titles**: exact match on normalized title against any desired title. `backend` does not match `backend engineer`. Seniority in a desired title is stripped, so `Senior Backend Engineer` matches every seniority. To filter by level, use the explicit `seniority` field.
 - **companies**: case-insensitive, trimmed.
-- **location**: a job matches if it is remote, in that city, or, when `radius_km` is set, within that distance (haversine, in SQL). The user's origin is taken from any stored job in that city, so the API needs no copy of the city table. If no job exists in that city, the radius has no effect.
+- **location**: a job matches if it is remote, in that city, or, when `radius_km` is set, within that distance (haversine, in SQL). The user's origin comes from the `cities` table, which ingest fills from its static city table. A `location` that is not in `cities` is rejected with 400, and the stored location is the canonical city name.
 
 Results are ordered by `posted_at` newest first, paginated with `page`/`limit` and returned with a `total`.
 
@@ -122,7 +122,7 @@ Observed end to end: one user had 1,145 applications queued. A second user enque
 ## Trade-offs
 
 - **Fairness is virtual-clock based, not strict round-robin.** Ordering is fair to within the worker concurrency (`APPLY_CONCURRENCY`), since the clock moves when jobs start, not per user turn. The clock only grows between resets, which happen only when the queue is completely empty. BullMQ caps priority at 2^21: past that, priorities are clamped (and a warning is logged), so a long-lived deployment that never drains would need periodic rebasing. Prioritized inserts are $O(log n)$ rather than $O(1)$.
-- **Static city table.** Six cities cover this dataset. Real data needs a geocoder or gazetteer, and the radius origin lookup in the API assumes at least one job exists in the user's city.
+- **Static city table.** Six cities cover this dataset. Real data needs a geocoder or gazetteer. Users can only pick one of these cities as their location, and the API only knows them once ingest has run.
 - **Exact title matching.** Predictable and index-friendly, but `backend` does not find `backend engineer`. Fuzzy matching was left out on purpose: it is easy to add badly.
 - **Title rules exist twice** (Python and TypeScript). The shared fixture keeps them in sync, but it is still duplication.
 - **Ingest is one batch.** The whole file is loaded into memory and deduplicated against itself, not against what is already in the database. That is fine for 5,000 records, but not for a continuous feed.
