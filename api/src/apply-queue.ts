@@ -29,25 +29,14 @@ export function createApplyQueue(connection: Redis, { backoffMs = DEFAULT_BACKOF
   });
 }
 
-// `generation` changes only when a failed application is re-enqueued, so the id stays
-// deterministic per (application, generation) and never collides with an earlier run's job
-// still retained in Redis.
 export function applicationJobId({ applicationId, generation }: Pick<ApplicationJobData, "applicationId" | "generation">): string {
   return `app-${applicationId}-g${generation}`;
 }
 
-// Fair queueing is start-time fair queuing on plain BullMQ priorities (lower runs first):
-// - VCLOCK_KEY holds the priority of the most recently started job; the worker raises it.
-// - LAST_KEY is a hash of the last priority handed to each user.
-// A user's batch of n gets start+1 … start+n with start = max(vclock, last[user]): a newcomer
-// slots in at the current clock rather than at 1, and a user's next batch continues after its
-// own previous one. Both reset when the queue is empty. BullMQ caps priority at 2^21.
 export const MAX_PRIORITY = 2_097_152;
 export const VCLOCK_KEY = `${APPLY_QUEUE_NAME}:vclock`;
 export const LAST_KEY = `${APPLY_QUEUE_NAME}:last`;
 
-// KEYS: vclock, last, wait, paused, prioritized, active, delayed. ARGV: userId, n, max.
-// Returns start; the batch's priorities are start+1 … start+n (clamped to max by the caller).
 const RESERVE_SCRIPT = `
   local busy = redis.call('LLEN', KEYS[3]) + redis.call('LLEN', KEYS[4]) + redis.call('ZCARD', KEYS[5])
              + redis.call('LLEN', KEYS[6]) + redis.call('ZCARD', KEYS[7])
@@ -64,7 +53,6 @@ const ADVANCE_SCRIPT = `
 
 type RedisLike = Pick<Redis, "eval">;
 
-// Called by the worker when a job starts: vclock = max(vclock, priority).
 export async function advanceClock(redis: RedisLike, priority: number): Promise<void> {
   await redis.eval(ADVANCE_SCRIPT, 1, VCLOCK_KEY, priority);
 }
@@ -75,7 +63,6 @@ function groupByUser(applications: ApplicationJobData[]): Map<string, Applicatio
   return byUser;
 }
 
-// The single enqueue path for apply runs.
 export async function enqueueApplications(queue: ApplyQueue, applications: ApplicationJobData[]): Promise<void> {
   if (applications.length === 0) return;
   const redis = (await queue.client) as unknown as RedisLike;

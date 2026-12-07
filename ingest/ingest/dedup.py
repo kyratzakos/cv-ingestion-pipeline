@@ -20,7 +20,6 @@ def _posting_key(job: Job) -> Tuple[str, str, Optional[str], Optional[str]]:
 
 
 def normalize_url(url: Optional[str]) -> Optional[str]:
-    """Strip query string and fragment, lowercase scheme and host, drop trailing slash."""
     if not isinstance(url, str) or not url.strip():
         return None
     parts = urlsplit(url.strip())
@@ -42,7 +41,6 @@ class _DisjointSet:
 
 
 def deduplicate(jobs: List[Job]) -> Tuple[List[Job], int]:
-    """Collapse duplicate postings into the earliest one. Returns (survivors, merged count)."""
     ordered = sorted(jobs, key=_sort_key)
     groups = _DisjointSet(len(ordered))
 

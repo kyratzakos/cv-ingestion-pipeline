@@ -135,7 +135,6 @@ describe("apply worker", () => {
 describe("applications stranded as queued", () => {
   it("are re-enqueued by the next run when the API died between the DB commit and the enqueue", async () => {
     const first = await request(app).post("/users/alice/apply-runs").expect(201);
-    // The rows are committed as queued; dropping the BullMQ jobs leaves them as a crash would.
     await applyQueue.obliterate({ force: true });
 
     runWorker(async () => {});
@@ -167,7 +166,6 @@ describe("failures outside the processor", () => {
   it("marks an application failed when its job stalls past the limit (e.g. its worker died)", async () => {
     const { body } = await request(app).post("/users/alice/apply-runs").expect(201);
 
-    // A worker that takes one job, starts processing it, then "dies": its lock is never renewed.
     const dead = new Worker<ApplicationJobData>(APPLY_QUEUE_NAME, null, { connection: redis, lockDuration: 200 });
     const job = (await dead.getNextJob("dead-token"))!;
     void processApplication(pool, job.data, { number: 1, max: APPLY_ATTEMPTS }, () => new Promise(() => {}));

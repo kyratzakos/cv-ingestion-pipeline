@@ -1,6 +1,3 @@
-// Mirrors ingest/ingest/titles.py; both are checked against
-// fixtures/normalization-cases.json, so change them together.
-
 export const SENIORITIES = ["junior", "mid", "senior", "lead", "principal"] as const;
 export type Seniority = (typeof SENIORITIES)[number];
 

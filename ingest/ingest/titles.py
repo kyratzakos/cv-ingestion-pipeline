@@ -1,6 +1,3 @@
-"""Rule-based title normalization. Mirrored by api/src/titles.ts; both are
-checked against fixtures/normalization-cases.json, so change them together."""
-
 from __future__ import annotations
 
 import re

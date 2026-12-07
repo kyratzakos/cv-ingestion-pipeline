@@ -6,12 +6,10 @@ export function requireEnv(name: string): string {
   return value;
 }
 
-// BullMQ needs maxRetriesPerRequest: null on the connections it uses.
 export function createRedis(url: string): Redis {
   return new Redis(url, { maxRetriesPerRequest: null });
 }
 
-// On SIGTERM/SIGINT, run the closers one after another, then exit.
 export function onShutdown(...closers: (() => Promise<unknown>)[]): void {
   const shutdown = () => {
     void closers

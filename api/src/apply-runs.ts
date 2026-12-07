@@ -21,9 +21,6 @@ export interface ApplyRunStatus extends ApplyRunCreated {
   done: boolean;
 }
 
-// One statement, so concurrent runs for the same user serialise on the applications rows:
-// a pair that is queued/processing/succeeded is left alone (skipped); a failed pair is moved
-// to this run with a new generation and re-enqueued.
 const START_RUN_SQL = `
   WITH new_run AS (SELECT nextval(pg_get_serial_sequence('apply_runs', 'id')) AS id),
   matched AS (SELECT j.id ${MATCH_FROM_WHERE}),
@@ -58,7 +55,6 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
   try {
     await enqueueApplications(queue, applications);
   } catch (err) {
-    // Rows we could not enqueue are marked failed so the next run picks them up again.
     await db.query(
       `UPDATE applications SET status = ${sqlStatus("failed")}, last_error = 'enqueue failed', updated_at = now()
        WHERE run_id = $1 AND status = ${sqlStatus("queued")}`,
@@ -71,9 +67,6 @@ export async function startApplyRun(db: Db, queue: ApplyQueue, userId: string): 
   return { run_id: run.run_id, enqueued: run.enqueued, skipped: run.matched - run.enqueued };
 }
 
-// Rows an earlier run committed as queued but never got into BullMQ (the API died between the
-// commit and the enqueue) would otherwise be skipped forever. Job ids are deterministic, so
-// re-adding one whose job does exist by the time addBulk runs is a no-op.
 async function requeueStranded(db: Db, queue: ApplyQueue, userId: string, currentRunId: number): Promise<void> {
   const { rows } = await db.query<{ applicationId: number; generation: number }>(
     `SELECT id AS "applicationId", generation FROM applications

@@ -130,7 +130,6 @@ describe("virtual clock", () => {
     await until(() => runStatus("bob", bob.body.run_id), (r) => r.done);
 
     expect(aliceAttempts).toBe(2);
-    // Losing its priority on retry would put alice behind all 20 of bob's jobs.
     expect(completed.indexOf("alice")).toBeLessThan(5);
   });
 });
@@ -158,7 +157,6 @@ describe("fairness between users", () => {
     await until(() => runStatus("bob", bob.body.run_id), (r) => r.done);
     const aliceDoneWhenBobFinished = completed.slice(0, completed.lastIndexOf("bob")).filter((u) => u === "alice").length;
 
-    // Without priorities bob would wait for alice's whole remaining backlog (~480 jobs).
     expect(aliceDoneWhenBobFinished - aliceDoneBeforeBob).toBeLessThan(50);
     expect(aliceDoneWhenBobFinished).toBeLessThan(450);
 
@@ -192,7 +190,6 @@ describe("fairness between users", () => {
     const afterBobArrived = completed.slice(490);
     const completionsUntilAliceDone = afterBobArrived.lastIndexOf("alice") + 1;
 
-    // With priorities restarting at 1 for bob, alice's last 10 would wait for ~490 of bob's jobs.
     expect(completionsUntilAliceDone).toBeGreaterThanOrEqual(10);
     expect(completionsUntilAliceDone).toBeLessThanOrEqual(20);
   }, 120_000);

@@ -13,8 +13,6 @@ export const FAILURE_RATE = 0.1;
 
 export class SimulatedApplicationError extends Error {}
 
-// Stand-in for submitting an application: waits 200–800 ms and fails 10% of the time.
-// `rng` and `wait` are injectable so tests can make it deterministic.
 export function createSimulator({
   rng = Math.random,
   wait = (ms: number) => sleep(ms),
@@ -27,9 +25,6 @@ export function createSimulator({
 
 const IS_ACTIVE = `status IN (${sqlStatus("queued")}, ${sqlStatus("processing")})`;
 
-// Every write is guarded on generation so a stale job from an earlier run never touches a
-// re-enqueued row. `values` become $3, $4, …; `condition` narrows the WHERE further.
-// Returns the number of rows updated.
 async function updateApplication(
   db: Db,
   data: ApplicationJobData,
@@ -93,9 +88,6 @@ export function startApplyWorker({
     },
     { connection, concurrency, ...workerOptions },
   );
-  // BullMQ can fail a job without the processor finishing it (a job that stalled past
-  // maxStalledCount is failed on its next pickup without running). Once the job is finally
-  // failed, make sure its row is too; a no-op when the processor already marked it.
   worker.on("failed", (job, err) => {
     if (!job) return;
     void (async () => {
